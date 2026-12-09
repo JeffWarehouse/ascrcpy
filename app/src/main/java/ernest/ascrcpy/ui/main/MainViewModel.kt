@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.view.MotionEvent
 import android.view.Surface
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
@@ -17,6 +18,7 @@ import ernest.ascrcpy.adb.DefaultAdbClient
 import ernest.ascrcpy.adb.transport.UsbAdbTransport
 import ernest.ascrcpy.scrcpy.ScrcpyClient
 import ernest.ascrcpy.scrcpy.ScrcpyState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -68,6 +70,7 @@ data class MainUiState(
   val console: String = "",
   val busy: Boolean = false,
   val displayPower: Boolean = true,
+  val allowInAppRotation: Boolean = false,
   val scrcpyState: ScrcpyState = ScrcpyState.Idle,
 ) {
   val connected: Boolean get() = connectionState is AdbConnectionState.Connected
@@ -79,6 +82,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ?.split('\n')?.filter(String::isNotBlank)?.distinct().orEmpty()
   private val savedWirelessDevices = loadSavedWirelessDevices()
   private val connectionHistory = loadConnectionHistory()
+  private val savedAllowInAppRotation = preferences.getBoolean(ALLOW_IN_APP_ROTATION_KEY, false)
   private val client: AdbClient = DefaultAdbClient.factory(application).create()
   internal val deviceClient: AdbClient get() = client
   private val scrcpy = ScrcpyClient(client)
@@ -94,11 +98,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     hostHistory = savedHosts,
     connectionHistory = connectionHistory,
     savedWirelessDevices = savedWirelessDevices,
+    allowInAppRotation = savedAllowInAppRotation,
   ))
   private var surface: Surface? = null
   private var mirrorJob: Job? = null
   private var surfaceStartJob: Job? = null
   private var shouldMirror = false
+  private val touchDispatcher = SerialTouchDispatcher(viewModelScope) { action, pointerId, x, y, pressure ->
+    scrcpy.injectTouch(action, pointerId, x, y, pressure)
+  }
 
   init {
     restoreSavedWirelessPairing()
@@ -133,6 +141,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
   fun setPairingPort(value: String) = form.update { copy(pairingPort = value.filter(Char::isDigit).take(5)) }
   fun setPairingCode(value: String) = form.update { copy(pairingCode = value.filter(Char::isDigit).take(6)) }
+  fun setAllowInAppRotation(enabled: Boolean) {
+    preferences.edit().putBoolean(ALLOW_IN_APP_ROTATION_KEY, enabled).apply()
+    form.update { copy(allowInAppRotation = enabled) }
+  }
   fun usbDevices(): List<UsbDevice> = UsbAdbTransport.discover(usbManager)
   fun hasUsbPermission(device: UsbDevice): Boolean = usbManager.hasPermission(device)
 
@@ -656,7 +668,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun injectTouch(action: Int, pointerId: Long, x: Int, y: Int, pressure: Float) {
-    viewModelScope.launch { scrcpy.injectTouch(action, pointerId, x, y, pressure) }
+    touchDispatcher.enqueue(action, pointerId, x, y, pressure)
   }
 
   fun toggleDisplayPower() {
@@ -675,6 +687,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   override fun onCleared() {
+    touchDispatcher.close()
     stopQrPairing()
     stopSavedReconnect()
     codeDiscovery?.stop(); codeDiscovery = null
@@ -777,6 +790,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     const val MAX_SAVED_WIRELESS_DEVICES = 20
     const val HOST_HISTORY_KEY = "hosts"
     const val CONNECTION_HISTORY_KEY = "connection_history_v1"
+    const val ALLOW_IN_APP_ROTATION_KEY = "allow_in_app_rotation_v1"
     const val MAX_HOST_HISTORY = 20
     const val MAX_CONNECTION_HISTORY_PER_METHOD = 10
     val HISTORY_METHODS = setOf(ConnectionMethod.TCP, ConnectionMethod.TAILCAT,
@@ -818,4 +832,54 @@ internal fun scrcpySessionMessage(state: ScrcpyState, unknownError: String): Ses
 
 private inline fun MutableStateFlow<MainUiState>.update(transform: MainUiState.() -> MainUiState) {
   value = value.transform()
+}
+
+internal data class TouchCommand(
+  val action: Int,
+  val pointerId: Long,
+  val x: Int,
+  val y: Int,
+  val pressure: Float,
+)
+
+/**
+ * Serializes touch control messages on a single consumer coroutine over a bounded [Channel] so
+ * high-frequency MOVE events cannot overtake or race with UP/CANCEL events.
+ */
+internal class SerialTouchDispatcher(
+  private val scope: CoroutineScope,
+  capacity: Int = 256,
+  private val send: suspend (Int, Long, Int, Int, Float) -> Unit,
+) {
+  private val channel = Channel<TouchCommand>(capacity = capacity)
+
+  init {
+    scope.launch {
+      for (cmd in channel) {
+        try {
+          send(cmd.action, cmd.pointerId, cmd.x, cmd.y, cmd.pressure)
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          // Keep the consumer alive if a transient write fails.
+        }
+      }
+    }
+  }
+
+  fun enqueue(action: Int, pointerId: Long, x: Int, y: Int, pressure: Float) {
+    val cmd = TouchCommand(action, pointerId, x, y, pressure)
+    if (channel.trySend(cmd).isFailure && isReleaseOrCancel(action)) {
+      scope.launch { runCatching { channel.send(cmd) } }
+    }
+  }
+
+  fun close() {
+    channel.close()
+  }
+
+  private fun isReleaseOrCancel(action: Int): Boolean =
+    action == MotionEvent.ACTION_UP ||
+      action == MotionEvent.ACTION_POINTER_UP ||
+      action == MotionEvent.ACTION_CANCEL
 }
