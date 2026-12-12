@@ -1,5 +1,6 @@
 package ernest.ascrcpy.scrcpy
 
+/** @param maxSize Maximum video dimension in pixels, or zero for no requested size limit. */
 data class ScrcpyConfig(
     val maxSize: Int = 1920,
     val videoBitRate: Int = 8_000_000,
@@ -7,7 +8,7 @@ data class ScrcpyConfig(
     val audioEnabled: Boolean = true,
 ) {
     init {
-        require(maxSize > 0)
+        require(maxSize >= 0)
         require(videoBitRate > 0)
         require(maxFps > 0)
     }

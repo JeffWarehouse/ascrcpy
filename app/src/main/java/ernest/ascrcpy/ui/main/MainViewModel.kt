@@ -17,6 +17,7 @@ import ernest.ascrcpy.adb.AdbDevice
 import ernest.ascrcpy.adb.DefaultAdbClient
 import ernest.ascrcpy.adb.transport.UsbAdbTransport
 import ernest.ascrcpy.scrcpy.ScrcpyClient
+import ernest.ascrcpy.scrcpy.ScrcpyConfig
 import ernest.ascrcpy.scrcpy.ScrcpyState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,12 +73,14 @@ data class MainUiState(
   val displayPower: Boolean = true,
   val allowInAppRotation: Boolean = false,
   val scrcpyState: ScrcpyState = ScrcpyState.Idle,
+  val streamSettings: StreamSettings = StreamSettings(),
 ) {
   val connected: Boolean get() = connectionState is AdbConnectionState.Connected
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val preferences = application.getSharedPreferences("connection_history", Application.MODE_PRIVATE)
+  private val streamSettingsStore = StreamSettingsStore(preferences)
   private val savedHosts = preferences.getString(HOST_HISTORY_KEY, null)
     ?.split('\n')?.filter(String::isNotBlank)?.distinct().orEmpty()
   private val savedWirelessDevices = loadSavedWirelessDevices()
@@ -99,11 +102,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     connectionHistory = connectionHistory,
     savedWirelessDevices = savedWirelessDevices,
     allowInAppRotation = savedAllowInAppRotation,
+    streamSettings = streamSettingsStore.load(),
   ))
   private var surface: Surface? = null
   private var mirrorJob: Job? = null
   private var surfaceStartJob: Job? = null
-  private var shouldMirror = false
+  private var requestedStreamConfig: ScrcpyConfig? = null
   private val touchDispatcher = SerialTouchDispatcher(viewModelScope) { action, pointerId, x, y, pressure ->
     scrcpy.injectTouch(action, pointerId, x, y, pressure)
   }
@@ -120,7 +124,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       displayPower = displayPower,
       console = sessionMessage?.let { string(it.resourceId, *it.arguments.toTypedArray()) } ?: current.console,
     )
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000),
+    MainUiState(streamSettings = form.value.streamSettings))
 
   fun setHost(value: String) = form.update { copy(host = value.trim()) }
 
@@ -145,6 +150,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     preferences.edit().putBoolean(ALLOW_IN_APP_ROTATION_KEY, enabled).apply()
     form.update { copy(allowInAppRotation = enabled) }
   }
+
+  fun setStreamQuality(quality: StreamQuality) {
+    saveStreamSettings(form.value.streamSettings.copy(quality = quality))
+  }
+
+  fun setStreamAudioEnabled(enabled: Boolean) {
+    saveStreamSettings(form.value.streamSettings.copy(audioEnabled = enabled))
+  }
+
+  private fun saveStreamSettings(settings: StreamSettings) {
+    streamSettingsStore.save(settings)
+    form.update { copy(streamSettings = settings) }
+  }
+
   fun usbDevices(): List<UsbDevice> = UsbAdbTransport.discover(usbManager)
   fun hasUsbPermission(device: UsbDevice): Boolean = usbManager.hasPermission(device)
 
@@ -208,7 +227,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
         .onSuccess { device ->
-          shouldMirror = true
+          requestMirroring()
           rememberConnection(snapshot)
           if (snapshot.method == ConnectionMethod.WIRELESS_CODE) {
             snapshot.selectedWirelessGuid?.let { guid ->
@@ -287,7 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           return@launch
         }
         keepForwarder = true
-        shouldMirror = true
+        requestMirroring()
         rememberConnection(snapshot)
         form.update { copy(console = string(R.string.log_connected, device.banner),
           pairingCode = if (pair) "" else pairingCode) }
@@ -316,7 +335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       form.update { copy(busy = true, console = string(R.string.log_opening_connection)) }
       runCatching { client.connectUsb(device) }
         .onSuccess { target ->
-          shouldMirror = true
+          requestMirroring()
           form.update { copy(console = string(R.string.log_connected, target.banner)) }
           scheduleMirroring()
         }
@@ -378,7 +397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           )
           runCatching { client.connectWireless(endpoint) }
             .onSuccess { target ->
-              shouldMirror = true
+              requestMirroring()
               saveWirelessPairing(guid, snapshot.pairingHost, connection.port,
                 deviceName(target, snapshot.pairingHost))
               form.update { copy(host = snapshot.pairingHost, port = connection.port.toString(),
@@ -457,7 +476,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val endpoint = wirelessConnectionEndpoint(pairingHost, connection.host, connection.port)
         runCatching { client.connectWireless(endpoint) }
           .onSuccess { target ->
-            shouldMirror = true
+            requestMirroring()
             saveWirelessPairing(guid, pairingHost, connection.port, deviceName(target, selected.name))
             form.update { copy(console = string(R.string.log_connected, target.banner)) }
             scheduleMirroring()
@@ -558,7 +577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 saveWirelessPairing(guid, service.host, connection.port)
                 val endpoint = wirelessConnectionEndpoint(service.host, connection.host, connection.port)
                 val target = client.connectWireless(endpoint)
-                shouldMirror = true
+                requestMirroring()
                 saveWirelessPairing(guid, service.host, connection.port, deviceName(target, service.host))
                 form.update { copy(host = endpoint.host, port = connection.port.toString(),
                   console = string(R.string.log_connected, target.banner)) }
@@ -596,7 +615,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun disconnect() {
     viewModelScope.launch {
-      shouldMirror = false
+      requestedStreamConfig = null
       form.update { copy(busy = true) }
       var failure: Exception? = null
       try {
@@ -631,8 +650,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun startMirroring() {
-    shouldMirror = true
+    requestMirroring()
     scheduleMirroring()
+  }
+
+  private fun requestMirroring() {
+    requestedStreamConfig = form.value.streamSettings.toScrcpyConfig()
   }
 
   private fun scheduleMirroring(delayMillis: Long = 0) {
@@ -644,16 +667,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun startMirroringIfReady() {
+    val config = requestedStreamConfig ?: return
     val output = surface
     val streamState = scrcpy.state.value
-    if (!shouldMirror || client.state.value !is AdbConnectionState.Connected || output == null || !output.isValid ||
+    if (client.state.value !is AdbConnectionState.Connected || output == null || !output.isValid ||
       mirrorJob?.isActive == true || (streamState !is ScrcpyState.Idle && streamState !is ScrcpyState.Failed)
     ) return
     mirrorJob = viewModelScope.launch {
       form.update { copy(busy = true, console = string(R.string.log_starting_scrcpy)) }
       runCatching {
         getApplication<Application>().assets.open("scrcpy-server-v4.0").use { server ->
-          scrcpy.start(server, output)
+          scrcpy.start(server, output, config)
         }
       }.onFailure { error -> form.update { copy(console = error.stackTraceToString()) } }
       form.update { copy(busy = false) }
@@ -661,7 +685,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun stopMirroring() {
-    shouldMirror = false
+    requestedStreamConfig = null
     surfaceStartJob?.cancel()
     mirrorJob?.cancel()
     scrcpy.stop()

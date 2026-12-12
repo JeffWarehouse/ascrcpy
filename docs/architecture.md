@@ -152,7 +152,7 @@ server shell 不能用简单的 `command &` 启动后立即关闭：部分系统
 ```text
 MainViewModel       ScrcpyClient         AdbClient         target Android
      │                    │                  │                    │
-     │ start(surface)     │                  │                    │
+     │ start(config)      │                  │                    │
      ├───────────────────►│ push(server.jar) │                    │
      │                    ├─────────────────►│ sync SEND/DATA     │
      │                    │                  ├───────────────────►│
@@ -174,6 +174,11 @@ MainViewModel       ScrcpyClient         AdbClient         target Android
 
 server 使用 `tunnel_forward=true` 在目标端监听 abstract Unix socket。控制端通过 adbd 的
 `localabstract:` service 直接连接，不需要在控制端 Android 上运行外部 `adb` 可执行程序。
+App 的投屏参数卡片把画质预设与音频开关保存在 `SharedPreferences` 中。手动开始或连接成功后自动开始时，
+`MainViewModel` 把当前设置映射成 `ScrcpyConfig`。同一次投屏重建 Surface 时沿用该配置。
+清晰档保留原有的 1920 px 长边上限、8 Mbps 视频码率与 60 fps 上限，音频默认开启。
+原画档使用 `maxSize = 0`、16 Mbps 视频码率和 60 fps 上限。服务端不额外限制长边，
+实际输出仍受编码器尺寸与对齐要求约束。
 scrcpy-server 4.0 按视频、音频、控制的顺序接受连接。`ScrcpyConfig.audioEnabled` 默认为 `true`，
 此时传入 `audio=true audio_codec=aac audio_source=output`。设为 `false` 时只传入 `audio=false`，
 依次建立视频和控制通道。
