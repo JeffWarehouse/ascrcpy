@@ -40,6 +40,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -72,6 +74,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -149,7 +152,8 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     viewModel::stopQrPairing, connectUsb, viewModel::setTailcatAddress, viewModel::prepareWirelessPairing,
     viewModel::reconnectSavedWirelessDevice, viewModel::selectSavedWirelessDevice, viewModel.deviceClient,
     viewModel::selectConnectionHistory, viewModel::deleteConnectionHistory, viewModel::toggleDisplayPower,
-    viewModel::setAllowInAppRotation)
+    viewModel::setAllowInAppRotation, viewModel::sendText, viewModel::pasteClipboardText,
+    viewModel::clearRemoteInput)
 }
 
 @Composable
@@ -185,9 +189,14 @@ internal fun MainScreen(
   onDeleteConnectionHistory: (String) -> Unit = {},
   onToggleDisplayPower: () -> Unit = {},
   onAllowInAppRotationChange: (Boolean) -> Unit = {},
+  onSendText: (String) -> Unit = {},
+  onPasteClipboard: (String) -> Unit = {},
+  onClearRemoteInput: () -> Unit = {},
 ) {
   var fullscreen by remember(state.connected) { mutableStateOf(state.connected) }
   var managingDevice by rememberSaveable { mutableStateOf(false) }
+  var showTextInputDialog by rememberSaveable(state.connected) { mutableStateOf(false) }
+  var textInputDraft by rememberSaveable { mutableStateOf("") }
   val remoteState = rememberSaveable(saver = FloatingRemoteStateSaver) { FloatingRemoteState() }
   BackHandler(managingDevice) { managingDevice = false }
   ImmersiveMode(state.connected && fullscreen && !managingDevice)
@@ -208,7 +217,7 @@ internal fun MainScreen(
   if (state.connected && fullscreen) {
     Box(screenModifier.fillMaxSize().background(Color.Black)) {
       AspectRatioRemoteSurface(videoSize, onSurfaceCreated, onSurfaceDestroyed, onTouch, Modifier.fillMaxSize())
-      FloatingRemote(onKey, { fullscreen = false }, state.displayPower, onToggleDisplayPower, remoteState, Modifier.fillMaxSize().safeDrawingPadding())
+      FloatingRemote(onKey, { fullscreen = false }, state.displayPower, onToggleDisplayPower, { showTextInputDialog = true }, remoteState, Modifier.fillMaxSize().safeDrawingPadding())
     }
   } else {
     NormalScreen(state, videoSize, onHostChange, onPortChange, onConnect, onDisconnect,
@@ -218,7 +227,31 @@ internal fun MainScreen(
       onSelectConnectionHistory, onDeleteConnectionHistory,
       onOpenDevice = { fullscreen = false; managingDevice = true },
       onAllowInAppRotationChange = onAllowInAppRotationChange,
-      previewControls = { FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower, remoteState, Modifier.fillMaxSize()) })
+      previewControls = { FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower, { showTextInputDialog = true }, remoteState, Modifier.fillMaxSize()) })
+  }
+  if (showTextInputDialog && state.connected) {
+    RemoteTextInputDialog(
+      text = textInputDraft,
+      onTextChange = { textInputDraft = it },
+      onSend = {
+        val payload = textInputDraft
+        if (payload.isNotEmpty()) {
+          onSendText(payload)
+          textInputDraft = ""
+          showTextInputDialog = false
+        }
+      },
+      onPasteClipboard = {
+        val payload = textInputDraft
+        if (payload.isNotEmpty()) {
+          onPasteClipboard(payload)
+          textInputDraft = ""
+          showTextInputDialog = false
+        }
+      },
+      onClearRemoteInput = onClearRemoteInput,
+      onDismiss = { showTextInputDialog = false },
+    )
   }
   val payload = state.qrPayload
   if (payload != null) {
@@ -640,6 +673,7 @@ private fun FloatingRemote(
   onToggleFullscreen: () -> Unit,
   displayPower: Boolean,
   onToggleDisplayPower: () -> Unit,
+  onOpenTextInput: () -> Unit,
   state: FloatingRemoteState,
   modifier: Modifier = Modifier,
 ) {
@@ -794,6 +828,7 @@ private fun FloatingRemote(
           onToggleFullscreen = onToggleFullscreen,
           displayPower = displayPower,
           onToggleDisplayPower = onToggleDisplayPower,
+          onOpenTextInput = onOpenTextInput,
           onCollapse = collapseRemote,
           metrics = metrics,
           modifier = Modifier.fillMaxSize(),
@@ -1047,6 +1082,7 @@ private fun MiniRemote(
   onToggleFullscreen: () -> Unit,
   displayPower: Boolean,
   onToggleDisplayPower: () -> Unit,
+  onOpenTextInput: () -> Unit,
   onCollapse: () -> Unit,
   metrics: RemoteMetrics,
   modifier: Modifier = Modifier,
@@ -1116,7 +1152,17 @@ private fun MiniRemote(
         onClick = onCollapse,
       )
     }
-    RemoteKey(RemoteIcon.Up, R.string.direction_up, KeyEvent.KEYCODE_DPAD_UP, onKey, metrics)
+    Row(horizontalArrangement = Arrangement.spacedBy(metrics.navSpacing), verticalAlignment = Alignment.CenterVertically) {
+      Spacer(Modifier.size(metrics.keySize))
+      RemoteKey(RemoteIcon.Up, R.string.direction_up, KeyEvent.KEYCODE_DPAD_UP, onKey, metrics)
+      RemoteButton(
+        icon = RemoteIcon.TextInput,
+        description = stringResource(R.string.text_input),
+        buttonSize = metrics.keySize,
+        iconSize = metrics.keyIconSize,
+        onClick = onOpenTextInput,
+      )
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(metrics.navSpacing), verticalAlignment = Alignment.CenterVertically) {
       RemoteKey(RemoteIcon.Left, R.string.direction_left, KeyEvent.KEYCODE_DPAD_LEFT, onKey, metrics)
       RemoteKey(
@@ -1159,7 +1205,7 @@ private fun MiniRemote(
   }
 }
 
-private enum class RemoteIcon { Up, Down, Left, Right, Confirm, Back, Home, Menu, Power, ScreenOff, ScreenOn, VolumeDown, VolumeUp, RemoteControl, Fullscreen, Collapse }
+private enum class RemoteIcon { Up, Down, Left, Right, Confirm, Back, Home, Menu, Power, ScreenOff, ScreenOn, VolumeDown, VolumeUp, RemoteControl, Fullscreen, Collapse, TextInput }
 
 /** A remote key wired to a single Android key code, sized from [metrics]. */
 @Composable
@@ -1355,8 +1401,109 @@ private fun RemoteGlyph(icon: RemoteIcon, tint: Color, modifier: Modifier = Modi
           drawCircle(tint, size.minDimension * .05f, Offset(w * (.36f + i * .14f), h * .66f))
         }
       }
+      RemoteIcon.TextInput -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(w * .14f, h * .2f),
+          size = androidx.compose.ui.geometry.Size(w * .72f, h * .6f),
+          cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * .12f),
+          style = strokeStyle,
+        )
+        drawLine(tint, Offset(w * .34f, h * .38f), Offset(w * .66f, h * .38f), stroke, StrokeCap.Round)
+        drawLine(tint, Offset(w * .5f, h * .38f), Offset(w * .5f, h * .64f), stroke, StrokeCap.Round)
+      }
     }
   }
+}
+
+@Composable
+private fun RemoteTextInputDialog(
+  text: String,
+  onTextChange: (String) -> Unit,
+  onSend: () -> Unit,
+  onPasteClipboard: () -> Unit,
+  onClearRemoteInput: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var clearFeedback by remember { mutableStateOf<String?>(null) }
+  val clearSentMessage = stringResource(R.string.clear_remote_input_sent, DEFAULT_CLEAR_INPUT_COUNT)
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(stringResource(R.string.text_input_title)) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+          value = text,
+          onValueChange = onTextChange,
+          modifier = Modifier.fillMaxWidth(),
+          label = { Text(stringResource(R.string.text_input_hint)) },
+          maxLines = 4,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+          keyboardActions = KeyboardActions(onSend = { if (text.isNotEmpty()) onSend() }),
+        )
+        Text(
+          stringResource(R.string.text_input_description),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (clearFeedback != null) {
+          Text(
+            clearFeedback!!,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        FlowRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          TextButton(
+            onClick = {
+              onClearRemoteInput()
+              clearFeedback = clearSentMessage
+            },
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.width(IntrinsicSize.Max),
+          ) {
+            Text(
+              stringResource(R.string.clear_remote_input),
+              color = MaterialTheme.colorScheme.error,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+          TextButton(
+            onClick = onPasteClipboard,
+            enabled = text.isNotEmpty(),
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.width(IntrinsicSize.Max),
+          ) {
+            Text(stringResource(R.string.paste_via_clipboard), maxLines = 1, softWrap = false)
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = onSend,
+        enabled = text.isNotEmpty(),
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.width(IntrinsicSize.Max),
+      ) {
+        Text(stringResource(R.string.send_text), maxLines = 1, softWrap = false)
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.width(IntrinsicSize.Max),
+      ) {
+        Text(stringResource(R.string.cancel), maxLines = 1, softWrap = false)
+      }
+    },
+  )
 }
 
 @Composable

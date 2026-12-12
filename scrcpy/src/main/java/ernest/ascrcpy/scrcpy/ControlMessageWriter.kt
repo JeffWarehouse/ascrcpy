@@ -40,12 +40,45 @@ class ControlMessageWriter(private val channel: AdbChannel) {
         channel.write(message)
     }
 
+    suspend fun injectKeyTap(keyCode: Int, count: Int = 1) {
+        repeat(count.coerceAtLeast(0)) {
+            injectKey(ACTION_DOWN, keyCode)
+            injectKey(ACTION_UP, keyCode)
+        }
+    }
+
+    suspend fun injectText(text: String) {
+        val textBytes = text.toByteArray(Charsets.UTF_8)
+        val message = ByteBuffer.allocate(1 + 4 + textBytes.size).order(ByteOrder.BIG_ENDIAN)
+            .put(TYPE_INJECT_TEXT)
+            .putInt(textBytes.size)
+            .put(textBytes)
+            .array()
+        channel.write(message)
+    }
+
+    suspend fun setClipboard(text: String, paste: Boolean = false, sequence: Long = 0L) {
+        val textBytes = text.toByteArray(Charsets.UTF_8)
+        val message = ByteBuffer.allocate(1 + 8 + 1 + 4 + textBytes.size).order(ByteOrder.BIG_ENDIAN)
+            .put(TYPE_SET_CLIPBOARD)
+            .putLong(sequence)
+            .put(if (paste) 1 else 0)
+            .putInt(textBytes.size)
+            .put(textBytes)
+            .array()
+        channel.write(message)
+    }
+
     suspend fun setDisplayPower(on: Boolean) {
         channel.write(byteArrayOf(10, if (on) 1 else 0))
     }
 
     private companion object {
         const val TYPE_INJECT_KEYCODE: Byte = 0
+        const val TYPE_INJECT_TEXT: Byte = 1
         const val TYPE_INJECT_TOUCH: Byte = 2
+        const val TYPE_SET_CLIPBOARD: Byte = 9
+        const val ACTION_DOWN = 0
+        const val ACTION_UP = 1
     }
 }

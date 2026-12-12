@@ -165,4 +165,14 @@
     <string name="in_app_rotation_description">开启后在 AScrcpy 内忽略系统旋转锁定并随方向旋转，不影响其他应用。</string>
     <string name="collapse_remote">收起悬浮遥控器</string>
     <string name="drag_remote_handle">拖动悬浮遥控器</string>
+    <string name="text_input">文字输入</string>
+    <string name="text_input_title">发送文字到设备</string>
+    <string name="text_input_hint">输入要发送的文字</string>
+    <string name="text_input_description">英文与符号直接键入；中文等 Unicode 字符通过目标设备剪贴板粘贴。</string>
+    <string name="send_text">发送</string>
+    <string name="paste_via_clipboard">剪贴板粘贴</string>
+    <string name="send_text_failed">无法发送文字到设备</string>
+    <string name="clear_remote_input">清空对方输入框</string>
+    <string name="clear_remote_input_sent">已发送 %1$d 次删除</string>
+    <string name="clear_remote_input_failed">无法清空对方输入框</string>
 </resources>

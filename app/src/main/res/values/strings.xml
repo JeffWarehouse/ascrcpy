@@ -165,4 +165,14 @@
     <string name="in_app_rotation_description">Allow AScrcpy to rotate with the sensor even when system rotation lock is on. Does not affect other apps.</string>
     <string name="collapse_remote">Collapse floating remote</string>
     <string name="drag_remote_handle">Drag floating remote</string>
+    <string name="text_input">Text input</string>
+    <string name="text_input_title">Send text to device</string>
+    <string name="text_input_hint">Text to send</string>
+    <string name="text_input_description">ASCII text is typed directly; Chinese and other Unicode text is pasted via the target clipboard.</string>
+    <string name="send_text">Send</string>
+    <string name="paste_via_clipboard">Clipboard paste</string>
+    <string name="send_text_failed">Could not send text to device</string>
+    <string name="clear_remote_input">Clear target input</string>
+    <string name="clear_remote_input_sent">Sent %1$d backspace keys</string>
+    <string name="clear_remote_input_failed">Could not clear target input</string>
 </resources>

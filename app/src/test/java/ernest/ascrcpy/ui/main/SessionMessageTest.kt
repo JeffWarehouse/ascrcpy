@@ -4,7 +4,9 @@ import ernest.ascrcpy.R
 import ernest.ascrcpy.scrcpy.ScrcpyState
 import ernest.ascrcpy.scrcpy.VideoSize
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionMessageTest {
@@ -26,5 +28,11 @@ class SessionMessageTest {
     val failed = scrcpySessionMessage(ScrcpyState.Failed(Exception()), "unknown")
     assertEquals(R.string.scrcpy_failed, failed?.resourceId)
     assertEquals(listOf("unknown"), failed?.arguments)
+  }
+
+  @Test fun routesNonAsciiTextToClipboardPaste() {
+    assertFalse(shouldUseClipboardForText("hello world 123!"))
+    assertTrue(shouldUseClipboardForText("你好"))
+    assertTrue(shouldUseClipboardForText("hello 世界"))
   }
 }

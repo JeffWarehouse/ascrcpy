@@ -686,6 +686,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun sendText(text: String) {
+    if (text.isEmpty()) return
+    viewModelScope.launch {
+      try {
+        if (shouldUseClipboardForText(text)) {
+          scrcpy.setClipboard(text, paste = true)
+        } else {
+          scrcpy.injectText(text)
+        }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        form.update { copy(console = string(R.string.send_text_failed)) }
+      }
+    }
+  }
+
+  fun pasteClipboardText(text: String) {
+    if (text.isEmpty()) return
+    viewModelScope.launch {
+      try {
+        scrcpy.setClipboard(text, paste = true)
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        form.update { copy(console = string(R.string.send_text_failed)) }
+      }
+    }
+  }
+
+  fun clearRemoteInput(count: Int = DEFAULT_CLEAR_INPUT_COUNT) {
+    val safeCount = count.coerceAtLeast(1)
+    viewModelScope.launch {
+      try {
+        scrcpy.injectKeyTap(android.view.KeyEvent.KEYCODE_DEL, safeCount)
+        form.update { copy(console = string(R.string.clear_remote_input_sent, safeCount)) }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        form.update { copy(console = string(R.string.clear_remote_input_failed)) }
+      }
+    }
+  }
+
   override fun onCleared() {
     touchDispatcher.close()
     stopQrPairing()
@@ -883,3 +927,7 @@ internal class SerialTouchDispatcher(
       action == MotionEvent.ACTION_POINTER_UP ||
       action == MotionEvent.ACTION_CANCEL
 }
+
+internal const val DEFAULT_CLEAR_INPUT_COUNT = 40
+
+internal fun shouldUseClipboardForText(text: String): Boolean = text.any { it.code > 0x7F }
