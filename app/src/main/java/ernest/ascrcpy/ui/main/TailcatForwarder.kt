@@ -3,7 +3,9 @@ package ernest.ascrcpy.ui.main
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -91,17 +93,19 @@ internal class TailcatForwarder(context: Context) : Closeable {
     }
   }
 
-  fun stop() {
+  /** Cleanup survives owner cancellation. A device switch must await the previous process exit. */
+  fun stop(): Deferred<Boolean>? {
     val child = synchronized(ownership) { process.also { process = null } }
     child?.destroy()
-    if (child != null) CoroutineScope(Dispatchers.IO).launch {
+    outputJob?.cancel()
+    outputJob = null
+    if (child == null) return null
+    return CoroutineScope(Dispatchers.IO).async {
       if (!child.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
         child.destroyForcibly()
         child.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
-      }
+      } else true
     }
-    outputJob?.cancel()
-    outputJob = null
   }
 
   override fun close() {

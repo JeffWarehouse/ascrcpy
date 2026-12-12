@@ -54,6 +54,10 @@
     <string name="session_log">会话日志</string>
     <string name="delete_host">删除 %1$s</string>
     <string name="connection_history">最近连接</string>
+    <string name="switch_device">切换设备</string>
+    <string name="current_device">当前设备</string>
+    <string name="switch_device_empty">暂无连接历史。通过 TCP 或 Tailcat 成功连接后，设备会显示在这里。</string>
+    <string name="tailcat_stop_failed">上一个 Tailcat 进程未能按时退出。</string>
     <string name="delete_connection_history">删除连接 %1$s</string>
     <string name="floating_remote_control">悬浮遥控器</string>
     <string name="power">电源</string>

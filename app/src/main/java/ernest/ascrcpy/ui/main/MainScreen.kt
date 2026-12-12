@@ -158,6 +158,7 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     onSendText = viewModel::sendText,
     onPasteClipboard = viewModel::pasteClipboardText,
     onClearRemoteInput = viewModel::clearRemoteInput,
+    onSwitchDevice = viewModel::switchDevice,
   )
 }
 
@@ -199,10 +200,12 @@ internal fun MainScreen(
   onSendText: (String) -> Unit = {},
   onPasteClipboard: (String) -> Unit = {},
   onClearRemoteInput: () -> Unit = {},
+  onSwitchDevice: (String) -> Unit = {},
 ) {
   var fullscreen by remember(state.connected) { mutableStateOf(state.connected) }
   var managingDevice by rememberSaveable { mutableStateOf(false) }
   var showTextInputDialog by rememberSaveable(state.connected) { mutableStateOf(false) }
+  var showDevicePicker by rememberSaveable(state.connected) { mutableStateOf(false) }
   var textInputDraft by rememberSaveable { mutableStateOf("") }
   val remoteState = rememberSaveable(saver = FloatingRemoteStateSaver) { FloatingRemoteState() }
   BackHandler(managingDevice) { managingDevice = false }
@@ -224,7 +227,9 @@ internal fun MainScreen(
   if (state.connected && fullscreen) {
     Box(screenModifier.fillMaxSize().background(Color.Black)) {
       AspectRatioRemoteSurface(videoSize, onSurfaceCreated, onSurfaceDestroyed, onTouch, Modifier.fillMaxSize())
-      FloatingRemote(onKey, { fullscreen = false }, state.displayPower, onToggleDisplayPower, { showTextInputDialog = true }, remoteState, Modifier.fillMaxSize().safeDrawingPadding())
+      FloatingRemote(onKey, { fullscreen = false }, state.displayPower, onToggleDisplayPower,
+        { showTextInputDialog = true }, { showDevicePicker = true }, remoteState,
+        Modifier.fillMaxSize().safeDrawingPadding())
     }
   } else {
     NormalScreen(state, videoSize, onHostChange, onPortChange, onConnect, onDisconnect,
@@ -236,7 +241,22 @@ internal fun MainScreen(
       onAllowInAppRotationChange = onAllowInAppRotationChange,
       onStreamQualityChange = onStreamQualityChange,
       onStreamAudioChange = onStreamAudioChange,
-      previewControls = { FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower, { showTextInputDialog = true }, remoteState, Modifier.fillMaxSize()) })
+      previewControls = {
+        FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower,
+          { showTextInputDialog = true }, { showDevicePicker = true }, remoteState, Modifier.fillMaxSize())
+      })
+  }
+  if (showDevicePicker && state.connected) {
+    SwitchDeviceDialog(
+      entries = state.connectionHistory,
+      activeKey = state.activeConnectionKey,
+      busy = state.busy,
+      onSelect = { key ->
+        showDevicePicker = false
+        onSwitchDevice(key)
+      },
+      onDismiss = { showDevicePicker = false },
+    )
   }
   if (showTextInputDialog && state.connected) {
     RemoteTextInputDialog(
@@ -686,6 +706,7 @@ private fun FloatingRemote(
   displayPower: Boolean,
   onToggleDisplayPower: () -> Unit,
   onOpenTextInput: () -> Unit,
+  onOpenDevicePicker: () -> Unit,
   state: FloatingRemoteState,
   modifier: Modifier = Modifier,
 ) {
@@ -841,6 +862,7 @@ private fun FloatingRemote(
           displayPower = displayPower,
           onToggleDisplayPower = onToggleDisplayPower,
           onOpenTextInput = onOpenTextInput,
+          onOpenDevicePicker = onOpenDevicePicker,
           onCollapse = collapseRemote,
           metrics = metrics,
           modifier = Modifier.fillMaxSize(),
@@ -1095,6 +1117,7 @@ private fun MiniRemote(
   displayPower: Boolean,
   onToggleDisplayPower: () -> Unit,
   onOpenTextInput: () -> Unit,
+  onOpenDevicePicker: () -> Unit,
   onCollapse: () -> Unit,
   metrics: RemoteMetrics,
   modifier: Modifier = Modifier,
@@ -1165,7 +1188,13 @@ private fun MiniRemote(
       )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(metrics.navSpacing), verticalAlignment = Alignment.CenterVertically) {
-      Spacer(Modifier.size(metrics.keySize))
+      RemoteButton(
+        icon = RemoteIcon.SwitchDevice,
+        description = stringResource(R.string.switch_device),
+        buttonSize = metrics.keySize,
+        iconSize = metrics.keyIconSize,
+        onClick = onOpenDevicePicker,
+      )
       RemoteKey(RemoteIcon.Up, R.string.direction_up, KeyEvent.KEYCODE_DPAD_UP, onKey, metrics)
       RemoteButton(
         icon = RemoteIcon.TextInput,
@@ -1217,7 +1246,7 @@ private fun MiniRemote(
   }
 }
 
-private enum class RemoteIcon { Up, Down, Left, Right, Confirm, Back, Home, Menu, Power, ScreenOff, ScreenOn, VolumeDown, VolumeUp, RemoteControl, Fullscreen, Collapse, TextInput }
+private enum class RemoteIcon { Up, Down, Left, Right, Confirm, Back, Home, Menu, Power, ScreenOff, ScreenOn, VolumeDown, VolumeUp, RemoteControl, Fullscreen, Collapse, SwitchDevice, TextInput }
 
 /** A remote key wired to a single Android key code, sized from [metrics]. */
 @Composable
@@ -1413,6 +1442,17 @@ private fun RemoteGlyph(icon: RemoteIcon, tint: Color, modifier: Modifier = Modi
           drawCircle(tint, size.minDimension * .05f, Offset(w * (.36f + i * .14f), h * .66f))
         }
       }
+      RemoteIcon.SwitchDevice -> {
+        val arrows = Path().apply {
+          moveTo(w * .14f, h * .34f)
+          lineTo(w * .86f, h * .34f)
+          lineTo(w * .66f, h * .14f)
+          moveTo(w * .86f, h * .66f)
+          lineTo(w * .14f, h * .66f)
+          lineTo(w * .34f, h * .86f)
+        }
+        drawPath(arrows, tint, style = strokeStyle)
+      }
       RemoteIcon.TextInput -> {
         drawRoundRect(
           color = tint,
@@ -1426,6 +1466,53 @@ private fun RemoteGlyph(icon: RemoteIcon, tint: Color, modifier: Modifier = Modi
       }
     }
   }
+}
+
+@Composable
+private fun SwitchDeviceDialog(
+  entries: List<ConnectionHistoryEntry>,
+  activeKey: String?,
+  busy: Boolean,
+  onSelect: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    shape = MaterialTheme.shapes.large,
+    containerColor = MaterialTheme.colorScheme.surface,
+    title = { Text(stringResource(R.string.switch_device), style = MaterialTheme.typography.titleLarge) },
+    text = {
+      Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+        if (entries.isEmpty()) {
+          Text(stringResource(R.string.switch_device_empty), style = MaterialTheme.typography.bodyMedium)
+        }
+        entries.forEachIndexed { index, entry ->
+          val current = entry.key == activeKey
+          val enabled = !busy && !current
+          if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+          Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+              .clickable(enabled = enabled, role = Role.Button) { onSelect(entry.key) }
+              .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(entry.summary, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+              color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (current) {
+              Text(stringResource(R.string.current_device), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary)
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) {
+        Text(stringResource(R.string.cancel), color = MaterialTheme.colorScheme.secondary, maxLines = 1)
+      }
+    },
+  )
 }
 
 @Composable

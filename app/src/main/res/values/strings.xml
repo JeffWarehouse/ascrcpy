@@ -54,6 +54,10 @@
     <string name="session_log">Session log</string>
     <string name="delete_host">Delete %1$s</string>
     <string name="connection_history">Recent connections</string>
+    <string name="switch_device">Switch device</string>
+    <string name="current_device">Current</string>
+    <string name="switch_device_empty">No recent connections. Connect via TCP or Tailcat first to add a device here.</string>
+    <string name="tailcat_stop_failed">The previous Tailcat process did not exit in time.</string>
     <string name="delete_connection_history">Delete connection %1$s</string>
     <string name="floating_remote_control">Floating remote control</string>
     <string name="power">Power</string>

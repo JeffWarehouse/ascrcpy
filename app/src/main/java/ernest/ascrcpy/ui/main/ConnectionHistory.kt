@@ -1,5 +1,7 @@
 package ernest.ascrcpy.ui.main
 
+import kotlinx.coroutines.flow.MutableStateFlow
+
 data class ConnectionHistoryEntry(
   val method: ConnectionMethod,
   val host: String = "",
@@ -15,6 +17,19 @@ data class ConnectionHistoryEntry(
     ConnectionMethod.TAILCAT_WIRELESS -> "$tailcatAddress · $pairingPort / $port"
     else -> host.ifBlank { tailcatAddress }
   }
+}
+
+internal fun MutableStateFlow<MainUiState>.selectConnectionHistory(key: String): Boolean {
+  val entry = value.connectionHistory.firstOrNull { it.key == key } ?: return false
+  value = value.copy(
+    method = entry.method,
+    host = entry.host,
+    port = entry.port,
+    tailcatAddress = entry.tailcatAddress,
+    pairingPort = entry.pairingPort,
+    pairingCode = "",
+  )
+  return true
 }
 
 internal fun updateConnectionHistory(

@@ -27,7 +27,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
@@ -57,6 +60,7 @@ data class MainUiState(
   val host: String = "192.168.68.59",
   val hostHistory: List<String> = emptyList(),
   val connectionHistory: List<ConnectionHistoryEntry> = emptyList(),
+  val activeConnectionKey: String? = null,
   val port: String = "5555",
   val tailcatAddress: String = "",
   val method: ConnectionMethod = ConnectionMethod.TCP,
@@ -174,16 +178,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun selectConnectionHistory(key: String) {
-    val entry = form.value.connectionHistory.firstOrNull { it.key == key } ?: return
-    form.update {
-      copy(
-        method = entry.method,
-        host = entry.host,
-        port = entry.port,
-        tailcatAddress = entry.tailcatAddress,
-        pairingPort = entry.pairingPort,
-        pairingCode = "",
-      )
+    form.selectConnectionHistory(key)
+  }
+
+  fun switchDevice(key: String) {
+    viewModelScope.launch {
+      if (client.state.value !is AdbConnectionState.Connected) return@launch
+      form.switchDevice(key, ::closeSession, ::connect)
     }
   }
 
@@ -614,26 +615,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun disconnect() {
-    viewModelScope.launch {
-      requestedStreamConfig = null
-      form.update { copy(busy = true) }
-      var failure: Exception? = null
+    viewModelScope.launch { form.disconnectSession(::closeSession) }
+  }
+
+  private suspend fun closeSession(): Boolean {
+    requestedStreamConfig = null
+    val failure = try {
       try {
-        surfaceStartJob?.cancel()
-        mirrorJob?.cancel()
+        surfaceStartJob?.cancelAndJoin()
+        mirrorJob?.cancelAndJoin()
         scrcpy.stop()
         client.disconnect()
-      } catch (error: CancellationException) {
-        throw error
-      } catch (error: Exception) {
-        failure = error
       } finally {
-        runCatching { tailcat.stop() }.onFailure { if (failure == null && it is Exception) failure = it }
-        form.update { copy(busy = false, console = failure?.let {
-          string(R.string.log_disconnect_failed, it.message ?: string(R.string.unknown_error))
-        } ?: string(R.string.log_disconnected)) }
+        check(tailcat.stop()?.await() != false) { string(R.string.tailcat_stop_failed) }
       }
+      null
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      error
     }
+    form.update {
+      copy(
+        activeConnectionKey = activeConnectionKey.takeIf { client.state.value is AdbConnectionState.Connected },
+        console = failure?.let {
+          string(R.string.log_disconnect_failed, it.message ?: string(R.string.unknown_error))
+        } ?: string(R.string.log_disconnected),
+      )
+    }
+    return failure == null && client.state.value == AdbConnectionState.Disconnected
   }
 
   fun attachSurface(value: Surface) {
@@ -782,7 +792,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     val updated = updateConnectionHistory(form.value.connectionHistory, entry, MAX_CONNECTION_HISTORY_PER_METHOD)
     persistConnectionHistory(updated)
-    form.update { copy(connectionHistory = updated) }
+    form.update { copy(connectionHistory = updated, activeConnectionKey = entry.key) }
   }
 
   private fun loadConnectionHistory(): List<ConnectionHistoryEntry> = runCatching {
@@ -900,6 +910,27 @@ internal fun scrcpySessionMessage(state: ScrcpyState, unknownError: String): Ses
 
 private inline fun MutableStateFlow<MainUiState>.update(transform: MainUiState.() -> MainUiState) {
   value = value.transform()
+}
+
+private suspend fun MutableStateFlow<MainUiState>.disconnectSession(closeSession: suspend () -> Boolean): Boolean {
+  update { copy(busy = true) }
+  return try {
+    closeSession()
+  } finally {
+    update { copy(busy = false) }
+  }
+}
+
+internal suspend fun MutableStateFlow<MainUiState>.switchDevice(
+  key: String,
+  disconnect: suspend () -> Boolean,
+  connect: () -> Unit,
+) {
+  if (value.busy || key == value.activeConnectionKey || !selectConnectionHistory(key)) return
+  if (!disconnectSession(disconnect)) return
+  // Keep this handoff on the main thread without suspending. connect() checks busy and snapshots the form.
+  currentCoroutineContext().ensureActive()
+  connect()
 }
 
 internal data class TouchCommand(
