@@ -16,15 +16,30 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -32,17 +47,24 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.Image
 import androidx.compose.ui.semantics.Role
@@ -73,7 +95,10 @@ import ernest.ascrcpy.scrcpy.VideoSize
 import ernest.ascrcpy.theme.AScrcpyTheme
 import ernest.ascrcpy.theme.WeChatBrand
 import ernest.ascrcpy.theme.WeChatDanger
+import ernest.ascrcpy.theme.WeChatOverlayBorder
+import ernest.ascrcpy.theme.WeChatOverlayButton
 import ernest.ascrcpy.theme.WeChatOverlayStrong
+import kotlinx.coroutines.delay
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import android.graphics.Bitmap
@@ -123,7 +148,8 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     viewModel::setPairingCode, viewModel::pairWithCode, viewModel::startQrPairing,
     viewModel::stopQrPairing, connectUsb, viewModel::setTailcatAddress, viewModel::prepareWirelessPairing,
     viewModel::reconnectSavedWirelessDevice, viewModel::selectSavedWirelessDevice, viewModel.deviceClient,
-    viewModel::selectConnectionHistory, viewModel::deleteConnectionHistory, viewModel::toggleDisplayPower)
+    viewModel::selectConnectionHistory, viewModel::deleteConnectionHistory, viewModel::toggleDisplayPower,
+    viewModel::setAllowInAppRotation)
 }
 
 @Composable
@@ -158,6 +184,7 @@ internal fun MainScreen(
   onSelectConnectionHistory: (String) -> Unit = {},
   onDeleteConnectionHistory: (String) -> Unit = {},
   onToggleDisplayPower: () -> Unit = {},
+  onAllowInAppRotationChange: (Boolean) -> Unit = {},
 ) {
   var fullscreen by remember(state.connected) { mutableStateOf(state.connected) }
   var managingDevice by rememberSaveable { mutableStateOf(false) }
@@ -172,19 +199,25 @@ internal fun MainScreen(
     return
   }
   val videoSize = (state.scrcpyState as? ScrcpyState.Streaming)?.videoSize
+  val screenModifier = if (shouldKeepScreenOn(state.connected, state.scrcpyState, managingDevice)) {
+    modifier.keepScreenOn()
+  } else {
+    modifier
+  }
 
   if (state.connected && fullscreen) {
-    Box(modifier.fillMaxSize().background(Color.Black)) {
+    Box(screenModifier.fillMaxSize().background(Color.Black)) {
       AspectRatioRemoteSurface(videoSize, onSurfaceCreated, onSurfaceDestroyed, onTouch, Modifier.fillMaxSize())
       FloatingRemote(onKey, { fullscreen = false }, state.displayPower, onToggleDisplayPower, remoteState, Modifier.fillMaxSize().safeDrawingPadding())
     }
   } else {
     NormalScreen(state, videoSize, onHostChange, onPortChange, onConnect, onDisconnect,
-      onStartMirroring, onStopMirroring, onSurfaceCreated, onSurfaceDestroyed, onTouch, onDeleteHost, modifier,
+      onStartMirroring, onStopMirroring, onSurfaceCreated, onSurfaceDestroyed, onTouch, onDeleteHost, screenModifier,
       onMethodChange, onPairingHostChange, onPairingPortChange, onPairingCodeChange, onPair, onStartQr, onConnectUsb,
       onTailcatAddressChange, onPrepareWirelessPairing, onReconnectSavedWireless, onSelectSavedWireless,
       onSelectConnectionHistory, onDeleteConnectionHistory,
       onOpenDevice = { fullscreen = false; managingDevice = true },
+      onAllowInAppRotationChange = onAllowInAppRotationChange,
       previewControls = { FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower, remoteState, Modifier.fillMaxSize()) })
   }
   val payload = state.qrPayload
@@ -233,6 +266,7 @@ private fun NormalScreen(
   onSelectConnectionHistory: (String) -> Unit,
   onDeleteConnectionHistory: (String) -> Unit,
   onOpenDevice: () -> Unit,
+  onAllowInAppRotationChange: (Boolean) -> Unit,
   previewControls: @Composable () -> Unit,
 ) {
   Scaffold(modifier.fillMaxSize()) { padding ->
@@ -252,6 +286,40 @@ private fun NormalScreen(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text(stringResource(R.string.preview_controls_title), style = MaterialTheme.typography.titleMedium)
           Text(stringResource(R.string.preview_controls_description), style = MaterialTheme.typography.bodyMedium)
+        }
+      }
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surface,
+          contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(
+              value = state.allowInAppRotation,
+              role = Role.Switch,
+              onValueChange = onAllowInAppRotationChange,
+            )
+            .padding(16.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.in_app_rotation_title), style = MaterialTheme.typography.titleMedium)
+            Text(
+              stringResource(R.string.in_app_rotation_description),
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = state.allowInAppRotation,
+            onCheckedChange = null,
+          )
         }
       }
       Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainer)) {
@@ -589,13 +657,55 @@ private fun FloatingRemote(
     val bounds = if (state.collapsed) icon else panel
     val edgeThreshold = with(density) { RemoteLayout.EdgeThreshold.toPx() }
 
-    // The remote is remembered by the point at its centre, so growing or shrinking the panel never
-    // teleports it to a screen edge; an untouched remote still docks to the right-hand side.
-    val restingCenter = if (state.center.x.isNaN()) Offset(icon.maxX + icon.itemWidth / 2f, areaHeight / 2f)
-      else state.center
+    // The remote is remembered by relative fractions and dock side, so orientation or container
+    // size changes keep it docked or proportionally positioned without drifting.
     var dragged by remember { mutableStateOf<Offset?>(null) }
+    var dragEndOffset by remember { mutableStateOf<Offset?>(null) }
     var dragOrigin by remember { mutableStateOf(Offset.Zero) }
-    val actual = dragged ?: bounds.topLeft(restingCenter)
+    var totalDrag by remember { mutableStateOf(Offset.Zero) }
+    var lastAreaSize by remember { mutableStateOf(Size.Zero) }
+    val targetTopLeft = state.resolveTopLeft(bounds)
+    val offsetAnim = remember { Animatable(targetTopLeft, Offset.VectorConverter) }
+    LaunchedEffect(targetTopLeft, areaWidth, areaHeight, dragged == null) {
+      if (dragged != null) return@LaunchedEffect
+      val areaSize = Size(areaWidth, areaHeight)
+      if (areaWidth <= 0f || areaHeight <= 0f) return@LaunchedEffect
+      if (lastAreaSize != areaSize) {
+        lastAreaSize = areaSize
+        dragEndOffset = null
+        offsetAnim.snapTo(targetTopLeft)
+        return@LaunchedEffect
+      }
+      val startFrom = dragEndOffset
+      if (startFrom != null) {
+        offsetAnim.snapTo(startFrom)
+        dragEndOffset = null
+      }
+      if (offsetAnim.value != targetTopLeft) {
+        offsetAnim.animateTo(
+          targetValue = targetTopLeft,
+          animationSpec = spring(
+            stiffness = Spring.StiffnessHigh,
+            dampingRatio = Spring.DampingRatioNoBouncy,
+          ),
+        )
+      }
+    }
+    val actual = resolveFloatingRemoteOffset(dragged, dragEndOffset, offsetAnim.value)
+
+    var idleDimmed by remember { mutableStateOf(false) }
+    LaunchedEffect(state.collapsed, state.dockSide, dragged) {
+      idleDimmed = false
+      if (state.collapsed && state.dockSide != RemoteDockSide.None && dragged == null) {
+        delay(2_500)
+        idleDimmed = true
+      }
+    }
+    val collapsedAlpha by animateFloatAsState(
+      targetValue = if (idleDimmed) 0.58f else 1f,
+      animationSpec = tween(260),
+      label = "remoteAlpha",
+    )
 
     // The drag gesture outlives size changes, so it reads the live geometry instead of capturing
     // the values that were current when the gesture started.
@@ -612,31 +722,83 @@ private fun FloatingRemote(
         if (state.collapsed) RemoteLayout.IconSize else metrics.height)
       .pointerInput(Unit) {
         detectDragGestures(
-          onDragStart = { dragOrigin = liveTopLeft; dragged = liveTopLeft },
+          onDragStart = {
+            dragEndOffset = null
+            dragOrigin = liveTopLeft
+            totalDrag = Offset.Zero
+            dragged = liveTopLeft
+          },
           onDrag = { change, drag ->
             change.consume()
-            val anchor = dragged ?: liveTopLeft
-            dragged = liveBounds.clamp(anchor.x + drag.x, anchor.y + drag.y)
+            totalDrag += drag
+            dragged = liveBounds.clamp(dragOrigin.x + totalDrag.x, dragOrigin.y + totalDrag.y)
           },
           onDragEnd = {
             val dropped = dragged ?: liveTopLeft
-            state.apply(settleRemote(dropped, dragOrigin.x, liveBounds, liveIcon, livePanel, liveThreshold, liveCollapsed))
+            val placement = settleRemote(
+              dropped, dragOrigin.x, liveBounds, liveIcon, livePanel, liveThreshold, liveCollapsed, totalDrag,
+            )
+            state.apply(placement, if (placement.collapsed) liveIcon else livePanel)
+            dragEndOffset = dropped
             dragged = null
           },
-          onDragCancel = { dragged = null },
+          onDragCancel = {
+            dragEndOffset = dragged ?: liveTopLeft
+            dragged = null
+          },
         )
       }
 
-    if (state.collapsed) {
-      val remoteDescription = stringResource(R.string.floating_remote_control)
-      Box(dragModifier.background(WeChatOverlayStrong, CircleShape)
-        .semantics { contentDescription = remoteDescription }
-        .combinedClickable(onClick = { state.apply(expandRemote(actual, icon, panel)) },
-          onLongClick = onToggleFullscreen), contentAlignment = Alignment.Center) {
-        RemoteGlyph(RemoteIcon.RemoteControl, Color.White.copy(.92f), Modifier.size(23.dp))
+    val collapseRemote: () -> Unit = {
+      val center = panel.centerOf(actual)
+      val dockLeft = when (state.dockSide) {
+        RemoteDockSide.Left -> true
+        RemoteDockSide.Right -> false
+        RemoteDockSide.None -> center.x < areaWidth / 2f
       }
-    } else {
-      MiniRemote(onKey, onToggleFullscreen, displayPower, onToggleDisplayPower, metrics, dragModifier)
+      state.apply(dockRemote(actual, icon, nearLeft = dockLeft, nearRight = !dockLeft), icon)
+    }
+
+    AnimatedContent(
+      targetState = state.collapsed,
+      modifier = dragModifier,
+      transitionSpec = {
+        (fadeIn(tween(180)) + scaleIn(initialScale = 0.88f, animationSpec = tween(180))) togetherWith
+          (fadeOut(tween(120)) + scaleOut(targetScale = 0.88f, animationSpec = tween(120)))
+      },
+      label = "floatingRemoteContent",
+    ) { isCollapsed ->
+      if (isCollapsed) {
+        val remoteDescription = stringResource(R.string.floating_remote_control)
+        Box(
+          Modifier
+            .fillMaxSize()
+            .systemGestureExclusion()
+            .alpha(collapsedAlpha)
+            .shadow(6.dp, CircleShape, clip = false)
+            .clip(CircleShape)
+            .background(WeChatOverlayStrong, CircleShape)
+            .border(1.dp, WeChatOverlayBorder, CircleShape)
+            .semantics { contentDescription = remoteDescription }
+            .combinedClickable(
+              onClick = { state.apply(expandRemote(actual, icon, panel), panel) },
+              onLongClick = onToggleFullscreen,
+            ),
+          contentAlignment = Alignment.Center,
+        ) {
+          RemoteGlyph(RemoteIcon.RemoteControl, RemoteLayout.IconTint, Modifier.size(24.dp))
+        }
+      } else {
+        MiniRemote(
+          onKey = onKey,
+          onToggleFullscreen = onToggleFullscreen,
+          displayPower = displayPower,
+          onToggleDisplayPower = onToggleDisplayPower,
+          onCollapse = collapseRemote,
+          metrics = metrics,
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
     }
   }
 }
@@ -656,6 +818,7 @@ internal data class RemoteMetrics(
   val padding: Dp,
   val keySpacing: Dp,
   val navSpacing: Dp,
+  val handleHeight: Dp,
   val keySize: Dp,
   val keyIconSize: Dp,
   val powerSize: Dp,
@@ -663,24 +826,25 @@ internal data class RemoteMetrics(
   val volumeSize: Dp,
   val volumeIconSize: Dp,
 ) {
-  val contentHeight: Dp get() = padding * 2 + powerSize + keySize * 4 + volumeSize + keySpacing * 7
+  val contentHeight: Dp get() = padding * 2 + handleHeight + powerSize + keySize * 4 + keySpacing * 5
   val contentWidth: Dp get() = padding * 2 + keySize * 3 + navSpacing * 2
 }
 
 internal object RemoteLayout {
   /** Full-size reference metrics; [metrics] derives every other scale from these. */
   val Padding = 12.dp
-  val KeySpacing = 4.dp
-  val NavSpacing = 8.dp
-  val KeySize = 52.dp
-  val KeyIconSize = 24.dp
-  val PowerSize = 42.dp
-  val PowerIconSize = 21.dp
-  val VolumeSize = 44.dp
-  val VolumeIconSize = 19.dp
+  val KeySpacing = 6.dp
+  val NavSpacing = 12.dp
+  val HandleHeight = 14.dp
+  val KeySize = 48.dp
+  val KeyIconSize = 22.dp
+  val PowerSize = 38.dp
+  val PowerIconSize = 19.dp
+  val VolumeSize = 48.dp
+  val VolumeIconSize = 22.dp
 
   /** The docked icon and the docking gesture keep their size at every scale. */
-  val IconSize = 40.dp
+  val IconSize = 48.dp
   val EdgeThreshold = 24.dp
   val IconTint = Color.White.copy(.94f)
 
@@ -704,6 +868,7 @@ internal object RemoteLayout {
       padding = Padding.scaled(),
       keySpacing = KeySpacing.scaled(),
       navSpacing = NavSpacing.scaled(),
+      handleHeight = HandleHeight.scaled(),
       keySize = KeySize.scaled(),
       keyIconSize = KeyIconSize.scaled(),
       powerSize = PowerSize.scaled(),
@@ -777,12 +942,18 @@ internal fun dockRemote(dropped: Offset, icon: RemoteBounds, nearLeft: Boolean, 
 internal fun keepRemote(dropped: Offset, bounds: RemoteBounds, collapsed: Boolean): RemotePlacement =
   RemotePlacement(collapsed, bounds.centerOf(bounds.clamp(dropped.x, dropped.y)))
 
+internal fun resolveFloatingRemoteOffset(
+  dragged: Offset?,
+  dragEndOffset: Offset?,
+  animatedOffset: Offset,
+): Offset = dragged ?: dragEndOffset ?: animatedOffset
+
 /**
  * Resolves the resting placement for a drag that ended on [dropped] having started at [dragStartX].
  *
- * Docking needs deliberate horizontal intent. A panel that merely sits flush against an edge because
- * it is wider than the space left next to the icon there - which is common in landscape - must not
- * collapse when the user only drags it vertically.
+ * A collapsed ball always snaps to the nearest horizontal edge and stays collapsed; expansion is
+ * triggered only by an explicit click. Docking an expanded panel needs deliberate horizontal intent
+ * so dragging a flush panel vertically does not collapse it.
  */
 internal fun settleRemote(
   dropped: Offset,
@@ -792,37 +963,76 @@ internal fun settleRemote(
   panel: RemoteBounds,
   edgeThreshold: Float,
   collapsed: Boolean,
+  dragDelta: Offset = Offset.Zero,
 ): RemotePlacement {
+  if (collapsed) {
+    val snapLeft = icon.centerOf(dropped).x <= icon.width / 2f
+    return dockRemote(dropped, icon, nearLeft = snapLeft, nearRight = !snapLeft)
+  }
   val nearLeft = dropped.x <= edgeThreshold
   val nearRight = dropped.x >= bounds.maxX - edgeThreshold
-  val pushedToEdge = abs(dropped.x - dragStartX) >= edgeThreshold
+  val intentThreshold = edgeThreshold * 0.25f
+  val pushedLeft = nearLeft && (dragStartX - dropped.x >= edgeThreshold || dragDelta.x <= -intentThreshold)
+  val pushedRight = nearRight && (dropped.x - dragStartX >= edgeThreshold || dragDelta.x >= intentThreshold)
   return when {
-    collapsed && !nearLeft && !nearRight -> expandRemote(dropped, icon, panel)
-    !collapsed && pushedToEdge && (nearLeft || nearRight) -> dockRemote(dropped, icon, nearLeft, nearRight)
-    else -> keepRemote(dropped, bounds, collapsed)
+    pushedLeft || pushedRight -> dockRemote(dropped, icon, nearLeft, nearRight)
+    else -> keepRemote(dropped, bounds, collapsed = false)
   }
 }
+
+internal enum class RemoteDockSide { Left, Right, None }
 
 /**
  * Placement of the floating remote.
  *
- * It is hoisted into [MainScreen] and saved so switching between the full-screen preview and the
- * main screen, or recreating the composition, keeps the remote where the user dropped it instead of
- * re-docking it to the right-hand edge.
+ * It is hoisted into [MainScreen] and saved as relative fractions plus dock side so switching
+ * between the full-screen preview and the main screen, or rotating the device, keeps the remote
+ * docked or proportionally placed without pixel-coordinate drift.
  */
-internal class FloatingRemoteState(collapsed: Boolean = true, center: Offset = Offset(Float.NaN, Float.NaN)) {
+internal class FloatingRemoteState(
+  collapsed: Boolean = true,
+  dockSide: RemoteDockSide = RemoteDockSide.Right,
+  xFraction: Float = 1f,
+  yFraction: Float = 0.5f,
+) {
   var collapsed by mutableStateOf(collapsed)
-  var center by mutableStateOf(center)
+  var dockSide by mutableStateOf(dockSide)
+  var xFraction by mutableStateOf(xFraction)
+  var yFraction by mutableStateOf(yFraction)
 
-  fun apply(placement: RemotePlacement) {
+  fun resolveTopLeft(bounds: RemoteBounds): Offset {
+    val x = when (dockSide) {
+      RemoteDockSide.Left -> 0f
+      RemoteDockSide.Right -> bounds.maxX
+      RemoteDockSide.None -> xFraction.coerceIn(0f, 1f) * bounds.maxX
+    }
+    val y = yFraction.coerceIn(0f, 1f) * bounds.maxY
+    return bounds.clamp(x, y)
+  }
+
+  fun apply(placement: RemotePlacement, bounds: RemoteBounds) {
     collapsed = placement.collapsed
-    center = placement.center
+    val topLeft = bounds.topLeft(placement.center)
+    dockSide = when {
+      topLeft.x <= 0.5f -> RemoteDockSide.Left
+      bounds.maxX - topLeft.x <= 0.5f -> RemoteDockSide.Right
+      else -> RemoteDockSide.None
+    }
+    xFraction = if (bounds.maxX > 0f) (topLeft.x / bounds.maxX).coerceIn(0f, 1f) else 0.5f
+    yFraction = if (bounds.maxY > 0f) (topLeft.y / bounds.maxY).coerceIn(0f, 1f) else 0.5f
   }
 }
 
 private val FloatingRemoteStateSaver = listSaver<FloatingRemoteState, Any>(
-  save = { listOf(it.collapsed, it.center.x, it.center.y) },
-  restore = { FloatingRemoteState(it[0] as Boolean, Offset(it[1] as Float, it[2] as Float)) },
+  save = { listOf(it.collapsed, it.dockSide.name, it.xFraction, it.yFraction) },
+  restore = {
+    FloatingRemoteState(
+      collapsed = it[0] as Boolean,
+      dockSide = RemoteDockSide.valueOf(it[1] as String),
+      xFraction = it[2] as Float,
+      yFraction = it[3] as Float,
+    )
+  },
 )
 
 /**
@@ -832,33 +1042,114 @@ private val FloatingRemoteStateSaver = listSaver<FloatingRemoteState, Any>(
  * remote always looks and behaves the same and only its proportions shrink to fit.
  */
 @Composable
-private fun MiniRemote(onKey: (Int) -> Unit, onToggleFullscreen: () -> Unit, displayPower: Boolean, onToggleDisplayPower: () -> Unit, metrics: RemoteMetrics, modifier: Modifier = Modifier) {
-  Column(modifier.background(WeChatOverlayStrong, RoundedCornerShape(20.dp)).padding(metrics.padding),
+private fun MiniRemote(
+  onKey: (Int) -> Unit,
+  onToggleFullscreen: () -> Unit,
+  displayPower: Boolean,
+  onToggleDisplayPower: () -> Unit,
+  onCollapse: () -> Unit,
+  metrics: RemoteMetrics,
+  modifier: Modifier = Modifier,
+) {
+  val panelShape = RoundedCornerShape(20.dp)
+  val dragHandleDescription = stringResource(R.string.drag_remote_handle)
+  val screenOffActive = !displayPower
+  Column(
+    modifier
+      .shadow(10.dp, panelShape, clip = false)
+      .clip(panelShape)
+      .background(WeChatOverlayStrong, panelShape)
+      .border(1.dp, WeChatOverlayBorder, panelShape)
+      .padding(metrics.padding),
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(metrics.keySpacing)) {
+    verticalArrangement = Arrangement.spacedBy(metrics.keySpacing),
+  ) {
+    Box(
+      Modifier
+        .fillMaxWidth()
+        .height(metrics.handleHeight)
+        .semantics { contentDescription = dragHandleDescription },
+      contentAlignment = Alignment.Center,
+    ) {
+      Box(
+        Modifier
+          .width((32f * metrics.scale).roundToInt().coerceAtLeast(16).dp)
+          .height((4f * metrics.scale).roundToInt().coerceAtLeast(2).dp)
+          .clip(CircleShape)
+          .background(WeChatOverlayBorder),
+      )
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-      RemoteButton(RemoteIcon.Fullscreen, stringResource(R.string.toggle_fullscreen),
-        metrics.powerSize, metrics.powerIconSize, onClick = onToggleFullscreen)
-      RemoteButton(if (displayPower) RemoteIcon.ScreenOff else RemoteIcon.ScreenOn,
-        stringResource(if (displayPower) R.string.turn_screen_off else R.string.turn_screen_on),
-        metrics.powerSize, metrics.powerIconSize, onClick = onToggleDisplayPower)
-      RemoteKey(RemoteIcon.Power, R.string.power, KeyEvent.KEYCODE_POWER, onKey, metrics,
-        buttonSize = metrics.powerSize, iconSize = metrics.powerIconSize, tint = WeChatDanger)
+      RemoteButton(
+        icon = RemoteIcon.Fullscreen,
+        description = stringResource(R.string.toggle_fullscreen),
+        buttonSize = metrics.powerSize,
+        iconSize = metrics.powerIconSize,
+        onClick = onToggleFullscreen,
+      )
+      RemoteButton(
+        icon = if (displayPower) RemoteIcon.ScreenOff else RemoteIcon.ScreenOn,
+        description = stringResource(if (displayPower) R.string.turn_screen_off else R.string.turn_screen_on),
+        buttonSize = metrics.powerSize,
+        iconSize = metrics.powerIconSize,
+        tint = if (screenOffActive) MaterialTheme.colorScheme.tertiary else RemoteLayout.IconTint,
+        containerColor = if (screenOffActive) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.24f) else WeChatOverlayButton,
+        borderColor = if (screenOffActive) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f) else null,
+        onClick = onToggleDisplayPower,
+      )
+      RemoteKey(
+        icon = RemoteIcon.Power,
+        labelRes = R.string.power,
+        keyCode = KeyEvent.KEYCODE_POWER,
+        onKey = onKey,
+        metrics = metrics,
+        buttonSize = metrics.powerSize,
+        iconSize = metrics.powerIconSize,
+        tint = MaterialTheme.colorScheme.error,
+        containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
+      )
+      RemoteButton(
+        icon = RemoteIcon.Collapse,
+        description = stringResource(R.string.collapse_remote),
+        buttonSize = metrics.powerSize,
+        iconSize = metrics.powerIconSize,
+        onClick = onCollapse,
+      )
     }
     RemoteKey(RemoteIcon.Up, R.string.direction_up, KeyEvent.KEYCODE_DPAD_UP, onKey, metrics)
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(horizontalArrangement = Arrangement.spacedBy(metrics.navSpacing), verticalAlignment = Alignment.CenterVertically) {
       RemoteKey(RemoteIcon.Left, R.string.direction_left, KeyEvent.KEYCODE_DPAD_LEFT, onKey, metrics)
-      RemoteKey(RemoteIcon.Confirm, R.string.confirm, KeyEvent.KEYCODE_DPAD_CENTER, onKey, metrics)
+      RemoteKey(
+        icon = RemoteIcon.Confirm,
+        labelRes = R.string.confirm,
+        keyCode = KeyEvent.KEYCODE_DPAD_CENTER,
+        onKey = onKey,
+        metrics = metrics,
+        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+      )
       RemoteKey(RemoteIcon.Right, R.string.direction_right, KeyEvent.KEYCODE_DPAD_RIGHT, onKey, metrics)
     }
-    RemoteKey(RemoteIcon.Down, R.string.direction_down, KeyEvent.KEYCODE_DPAD_DOWN, onKey, metrics)
-    Spacer(Modifier.height(metrics.keySpacing))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-      RemoteKey(RemoteIcon.VolumeDown, R.string.volume_down, KeyEvent.KEYCODE_VOLUME_DOWN, onKey, metrics,
-        buttonSize = metrics.volumeSize, iconSize = metrics.volumeIconSize)
-      Spacer(Modifier.size(metrics.volumeSize))
-      RemoteKey(RemoteIcon.VolumeUp, R.string.volume_up, KeyEvent.KEYCODE_VOLUME_UP, onKey, metrics,
-        buttonSize = metrics.volumeSize, iconSize = metrics.volumeIconSize)
+    Row(horizontalArrangement = Arrangement.spacedBy(metrics.navSpacing), verticalAlignment = Alignment.CenterVertically) {
+      RemoteKey(
+        icon = RemoteIcon.VolumeDown,
+        labelRes = R.string.volume_down,
+        keyCode = KeyEvent.KEYCODE_VOLUME_DOWN,
+        onKey = onKey,
+        metrics = metrics,
+        buttonSize = metrics.volumeSize,
+        iconSize = metrics.volumeIconSize,
+      )
+      RemoteKey(RemoteIcon.Down, R.string.direction_down, KeyEvent.KEYCODE_DPAD_DOWN, onKey, metrics)
+      RemoteKey(
+        icon = RemoteIcon.VolumeUp,
+        labelRes = R.string.volume_up,
+        keyCode = KeyEvent.KEYCODE_VOLUME_UP,
+        onKey = onKey,
+        metrics = metrics,
+        buttonSize = metrics.volumeSize,
+        iconSize = metrics.volumeIconSize,
+      )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(metrics.navSpacing)) {
       RemoteKey(RemoteIcon.Back, R.string.back, KeyEvent.KEYCODE_BACK, onKey, metrics)
@@ -868,7 +1159,7 @@ private fun MiniRemote(onKey: (Int) -> Unit, onToggleFullscreen: () -> Unit, dis
   }
 }
 
-private enum class RemoteIcon { Up, Down, Left, Right, Confirm, Back, Home, Menu, Power, ScreenOff, ScreenOn, VolumeDown, VolumeUp, RemoteControl, Fullscreen }
+private enum class RemoteIcon { Up, Down, Left, Right, Confirm, Back, Home, Menu, Power, ScreenOff, ScreenOn, VolumeDown, VolumeUp, RemoteControl, Fullscreen, Collapse }
 
 /** A remote key wired to a single Android key code, sized from [metrics]. */
 @Composable
@@ -881,19 +1172,37 @@ private fun RemoteKey(
   buttonSize: Dp = metrics.keySize,
   iconSize: Dp = metrics.keyIconSize,
   tint: Color = RemoteLayout.IconTint,
+  containerColor: Color = WeChatOverlayButton,
+  borderColor: Color? = null,
 ) {
-  RemoteButton(icon, stringResource(labelRes), buttonSize, iconSize, tint) { onKey(keyCode) }
+  RemoteButton(icon, stringResource(labelRes), buttonSize, iconSize, tint, containerColor, borderColor) { onKey(keyCode) }
 }
 
 @Composable
-private fun RemoteButton(icon: RemoteIcon, description: String, buttonSize: Dp = RemoteLayout.KeySize,
-  iconSize: Dp = RemoteLayout.KeyIconSize, tint: Color = RemoteLayout.IconTint, onClick: () -> Unit) {
+private fun RemoteButton(
+  icon: RemoteIcon,
+  description: String,
+  buttonSize: Dp = RemoteLayout.KeySize,
+  iconSize: Dp = RemoteLayout.KeyIconSize,
+  tint: Color = RemoteLayout.IconTint,
+  containerColor: Color = WeChatOverlayButton,
+  borderColor: Color? = null,
+  onClick: () -> Unit,
+) {
+  val haptics = LocalHapticFeedback.current
   // A plain clickable Box rather than IconButton: IconButton enforces a 48dp minimum touch target on
   // top of whatever size it is handed, which shrinks its reported layout box while still drawing the
   // larger circle. The panel is sized from these metrics, so a key must be exactly what it claims.
   Box(
-    modifier = Modifier.size(buttonSize).clip(CircleShape).background(Color.White.copy(.11f))
-      .clickable(role = Role.Button, onClick = onClick)
+    modifier = Modifier
+      .size(buttonSize)
+      .clip(CircleShape)
+      .background(containerColor)
+      .then(if (borderColor != null) Modifier.border(1.dp, borderColor, CircleShape) else Modifier)
+      .clickable(role = Role.Button) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onClick()
+      }
       .semantics { contentDescription = description },
     contentAlignment = Alignment.Center,
   ) {
@@ -904,71 +1213,149 @@ private fun RemoteButton(icon: RemoteIcon, description: String, buttonSize: Dp =
 @Composable
 private fun RemoteGlyph(icon: RemoteIcon, tint: Color, modifier: Modifier = Modifier) {
   Canvas(modifier) {
-      val white = tint; val stroke = size.minDimension * .1f
-      when (icon) {
-        RemoteIcon.Up, RemoteIcon.Down, RemoteIcon.Left, RemoteIcon.Right -> {
-          val p = Path()
-          when (icon) {
-            RemoteIcon.Up -> { p.moveTo(size.width / 2, size.height * .2f); p.lineTo(size.width * .2f, size.height * .65f); p.lineTo(size.width * .8f, size.height * .65f) }
-            RemoteIcon.Down -> { p.moveTo(size.width / 2, size.height * .8f); p.lineTo(size.width * .2f, size.height * .35f); p.lineTo(size.width * .8f, size.height * .35f) }
-            RemoteIcon.Left -> { p.moveTo(size.width * .2f, size.height / 2); p.lineTo(size.width * .65f, size.height * .2f); p.lineTo(size.width * .65f, size.height * .8f) }
-            RemoteIcon.Right -> { p.moveTo(size.width * .8f, size.height / 2); p.lineTo(size.width * .35f, size.height * .2f); p.lineTo(size.width * .35f, size.height * .8f) }
-            else -> Unit
+    val w = size.width
+    val h = size.height
+    val stroke = size.minDimension * .095f
+    val strokeStyle = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    when (icon) {
+      RemoteIcon.Up, RemoteIcon.Down, RemoteIcon.Left, RemoteIcon.Right -> {
+        val p = Path()
+        when (icon) {
+          RemoteIcon.Up -> {
+            p.moveTo(w * .24f, h * .62f)
+            p.lineTo(w * .5f, h * .34f)
+            p.lineTo(w * .76f, h * .62f)
           }
-          p.close(); drawPath(p, white)
-        }
-        RemoteIcon.Confirm -> drawCircle(white, size.minDimension * .3f, style = Stroke(stroke))
-        RemoteIcon.Back -> {
-          val p = Path().apply { moveTo(size.width * .18f, size.height * .48f); lineTo(size.width * .45f, size.height * .22f); moveTo(size.width * .18f, size.height * .48f); lineTo(size.width * .45f, size.height * .74f) }
-          drawPath(p, white, style = Stroke(stroke, cap = StrokeCap.Round))
-          drawLine(white, Offset(size.width * .2f, size.height * .48f), Offset(size.width * .82f, size.height * .48f), stroke, StrokeCap.Round)
-        }
-        RemoteIcon.Home -> {
-          val p = Path().apply { moveTo(size.width * .15f, size.height * .5f); lineTo(size.width * .5f, size.height * .2f); lineTo(size.width * .85f, size.height * .5f); lineTo(size.width * .76f, size.height * .5f); lineTo(size.width * .76f, size.height * .82f); lineTo(size.width * .24f, size.height * .82f); lineTo(size.width * .24f, size.height * .5f); close() }
-          drawPath(p, white, style = Stroke(stroke, cap = StrokeCap.Round))
-        }
-        RemoteIcon.Menu -> repeat(3) { i ->
-          val y = size.height * (.28f + i * .22f)
-          drawLine(white, Offset(size.width * .2f, y), Offset(size.width * .8f, y), stroke, StrokeCap.Round)
-        }
-        RemoteIcon.ScreenOff, RemoteIcon.ScreenOn -> {
-          drawRoundRect(white, topLeft = Offset(size.width * .2f, size.height * .1f),
-            size = androidx.compose.ui.geometry.Size(size.width * .6f, size.height * .8f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * .06f), style = Stroke(stroke))
-          if (icon == RemoteIcon.ScreenOff) drawLine(white, Offset(size.width * .1f, size.height * .1f),
-            Offset(size.width * .9f, size.height * .9f), stroke, StrokeCap.Round)
-          else drawCircle(white, size.minDimension * .08f, Offset(size.width * .5f, size.height * .5f))
-        }
-        RemoteIcon.Power -> {
-          drawArc(white, -52f, 284f, false, topLeft = Offset(size.width * .17f, size.height * .2f),
-            size = androidx.compose.ui.geometry.Size(size.width * .66f, size.height * .66f), style = Stroke(stroke, cap = StrokeCap.Round))
-          drawLine(white, Offset(size.width * .5f, size.height * .08f), Offset(size.width * .5f, size.height * .48f), stroke, StrokeCap.Round)
-        }
-        RemoteIcon.VolumeDown, RemoteIcon.VolumeUp -> {
-          val speaker = Path().apply { moveTo(size.width * .12f, size.height * .4f); lineTo(size.width * .32f, size.height * .4f); lineTo(size.width * .53f, size.height * .22f); lineTo(size.width * .53f, size.height * .78f); lineTo(size.width * .32f, size.height * .6f); lineTo(size.width * .12f, size.height * .6f); close() }
-          drawPath(speaker, white)
-          drawLine(white, Offset(size.width * .64f, size.height * .5f), Offset(size.width * .9f, size.height * .5f), stroke, StrokeCap.Round)
-          if (icon == RemoteIcon.VolumeUp) drawLine(white, Offset(size.width * .77f, size.height * .37f), Offset(size.width * .77f, size.height * .63f), stroke, StrokeCap.Round)
-        }
-        RemoteIcon.Fullscreen -> {
-          val edge = size.minDimension * .18f
-          val length = size.minDimension * .26f
-          listOf(Offset(edge, edge), Offset(size.width - edge, edge),
-            Offset(edge, size.height - edge), Offset(size.width - edge, size.height - edge)).forEach { corner ->
-            val dx = if (corner.x < size.width / 2f) length else -length
-            val dy = if (corner.y < size.height / 2f) length else -length
-            drawLine(white, corner, Offset(corner.x + dx, corner.y), stroke, StrokeCap.Round)
-            drawLine(white, corner, Offset(corner.x, corner.y + dy), stroke, StrokeCap.Round)
+          RemoteIcon.Down -> {
+            p.moveTo(w * .24f, h * .38f)
+            p.lineTo(w * .5f, h * .66f)
+            p.lineTo(w * .76f, h * .38f)
+          }
+          RemoteIcon.Left -> {
+            p.moveTo(w * .62f, h * .24f)
+            p.lineTo(w * .34f, h * .5f)
+            p.lineTo(w * .62f, h * .76f)
+          }
+          RemoteIcon.Right -> {
+            p.moveTo(w * .38f, h * .24f)
+            p.lineTo(w * .66f, h * .5f)
+            p.lineTo(w * .38f, h * .76f)
           }
         }
-        RemoteIcon.RemoteControl -> {
-          drawRoundRect(white, topLeft = Offset(size.width * .2f, size.height * .08f),
-            size = androidx.compose.ui.geometry.Size(size.width * .6f, size.height * .84f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * .14f), style = Stroke(stroke))
-          drawCircle(white, size.minDimension * .09f, Offset(size.width * .5f, size.height * .34f))
-          repeat(3) { i -> drawCircle(white, size.minDimension * .055f, Offset(size.width * (.36f + i * .14f), size.height * .68f)) }
+        drawPath(p, tint, style = strokeStyle)
+      }
+      RemoteIcon.Confirm -> {
+        drawCircle(tint, size.minDimension * .31f, style = strokeStyle)
+        drawCircle(tint, size.minDimension * .11f)
+      }
+      RemoteIcon.Back -> {
+        val p = Path().apply {
+          moveTo(w * .44f, h * .24f)
+          lineTo(w * .2f, h * .5f)
+          lineTo(w * .44f, h * .76f)
+        }
+        drawPath(p, tint, style = strokeStyle)
+        drawLine(tint, Offset(w * .22f, h * .5f), Offset(w * .8f, h * .5f), stroke, StrokeCap.Round)
+      }
+      RemoteIcon.Home -> {
+        val roof = Path().apply {
+          moveTo(w * .16f, h * .48f)
+          lineTo(w * .5f, h * .18f)
+          lineTo(w * .84f, h * .48f)
+        }
+        drawPath(roof, tint, style = strokeStyle)
+        val body = Path().apply {
+          moveTo(w * .25f, h * .44f)
+          lineTo(w * .25f, h * .8f)
+          lineTo(w * .75f, h * .8f)
+          lineTo(w * .75f, h * .44f)
+        }
+        drawPath(body, tint, style = strokeStyle)
+      }
+      RemoteIcon.Menu -> repeat(3) { i ->
+        val y = h * (.28f + i * .22f)
+        drawLine(tint, Offset(w * .22f, y), Offset(w * .78f, y), stroke, StrokeCap.Round)
+      }
+      RemoteIcon.ScreenOff, RemoteIcon.ScreenOn -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(w * .24f, h * .14f),
+          size = androidx.compose.ui.geometry.Size(w * .52f, h * .72f),
+          cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * .09f),
+          style = strokeStyle,
+        )
+        if (icon == RemoteIcon.ScreenOff) {
+          drawLine(tint, Offset(w * .14f, h * .16f), Offset(w * .86f, h * .84f), stroke, StrokeCap.Round)
+        } else {
+          drawCircle(tint, size.minDimension * .09f, Offset(w * .5f, h * .5f))
         }
       }
+      RemoteIcon.Power -> {
+        drawArc(
+          color = tint,
+          startAngle = -50f,
+          sweepAngle = 280f,
+          useCenter = false,
+          topLeft = Offset(w * .18f, h * .2f),
+          size = androidx.compose.ui.geometry.Size(w * .64f, h * .64f),
+          style = strokeStyle,
+        )
+        drawLine(tint, Offset(w * .5f, h * .12f), Offset(w * .5f, h * .48f), stroke, StrokeCap.Round)
+      }
+      RemoteIcon.VolumeDown, RemoteIcon.VolumeUp -> {
+        val speaker = Path().apply {
+          moveTo(w * .16f, h * .39f)
+          lineTo(w * .32f, h * .39f)
+          lineTo(w * .5f, h * .23f)
+          lineTo(w * .5f, h * .77f)
+          lineTo(w * .32f, h * .61f)
+          lineTo(w * .16f, h * .61f)
+          close()
+        }
+        drawPath(speaker, tint, style = strokeStyle)
+        drawLine(tint, Offset(w * .64f, h * .5f), Offset(w * .86f, h * .5f), stroke, StrokeCap.Round)
+        if (icon == RemoteIcon.VolumeUp) {
+          drawLine(tint, Offset(w * .75f, h * .39f), Offset(w * .75f, h * .61f), stroke, StrokeCap.Round)
+        }
+      }
+      RemoteIcon.Fullscreen -> {
+        val edge = size.minDimension * .2f
+        val length = size.minDimension * .22f
+        listOf(
+          Offset(edge, edge),
+          Offset(w - edge, edge),
+          Offset(edge, h - edge),
+          Offset(w - edge, h - edge),
+        ).forEach { corner ->
+          val dx = if (corner.x < w / 2f) length else -length
+          val dy = if (corner.y < h / 2f) length else -length
+          drawLine(tint, corner, Offset(corner.x + dx, corner.y), stroke, StrokeCap.Round)
+          drawLine(tint, corner, Offset(corner.x, corner.y + dy), stroke, StrokeCap.Round)
+        }
+      }
+      RemoteIcon.Collapse -> {
+        val chevron = Path().apply {
+          moveTo(w * .24f, h * .38f)
+          lineTo(w * .5f, h * .62f)
+          lineTo(w * .76f, h * .38f)
+        }
+        drawPath(chevron, tint, style = strokeStyle)
+        drawLine(tint, Offset(w * .26f, h * .76f), Offset(w * .74f, h * .76f), stroke, StrokeCap.Round)
+      }
+      RemoteIcon.RemoteControl -> {
+        drawRoundRect(
+          color = tint,
+          topLeft = Offset(w * .24f, h * .12f),
+          size = androidx.compose.ui.geometry.Size(w * .52f, h * .76f),
+          cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * .14f),
+          style = strokeStyle,
+        )
+        drawCircle(tint, size.minDimension * .09f, Offset(w * .5f, h * .35f))
+        repeat(3) { i ->
+          drawCircle(tint, size.minDimension * .05f, Offset(w * (.36f + i * .14f), h * .66f))
+        }
+      }
+    }
   }
 }
 
@@ -994,38 +1381,60 @@ private fun AspectRatioRemoteSurface(
 private fun RemoteSurface(videoSize: VideoSize?, onSurfaceCreated: (Surface) -> Unit,
   onSurfaceDestroyed: (Surface) -> Unit,
   onTouch: (Int, Long, Int, Int, Float) -> Unit, modifier: Modifier) {
+  val currentVideoSize by rememberUpdatedState(videoSize)
+  val currentOnSurfaceCreated by rememberUpdatedState(onSurfaceCreated)
+  val currentOnSurfaceDestroyed by rememberUpdatedState(onSurfaceDestroyed)
+  val currentOnTouch by rememberUpdatedState(onTouch)
+
   AndroidView(modifier = modifier.background(Color.Black, RoundedCornerShape(12.dp)), factory = { context ->
-    SurfaceView(context).apply { holder.addCallback(object : SurfaceHolder.Callback {
-      private var attachedSurface: Surface? = null
-      override fun surfaceCreated(holder: SurfaceHolder) {
-        attachedSurface = holder.surface
-        onSurfaceCreated(holder.surface)
+    SurfaceView(context).apply {
+      holder.addCallback(object : SurfaceHolder.Callback {
+        private var attachedSurface: Surface? = null
+        override fun surfaceCreated(holder: SurfaceHolder) {
+          attachedSurface = holder.surface
+          currentOnSurfaceCreated(holder.surface)
+        }
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+          attachedSurface?.let(currentOnSurfaceDestroyed)
+          attachedSurface = null
+        }
+      })
+      setOnTouchListener { touched, event ->
+        val remote = currentVideoSize ?: return@setOnTouchListener false
+        val clampToEdge = event.actionMasked == MotionEvent.ACTION_UP ||
+          event.actionMasked == MotionEvent.ACTION_POINTER_UP ||
+          event.actionMasked == MotionEvent.ACTION_CANCEL
+        val indices = if (event.actionMasked == MotionEvent.ACTION_MOVE) 0 until event.pointerCount else listOf(event.actionIndex)
+        indices.forEach { i ->
+          mapPoint(event.getX(i), event.getY(i), touched.width, touched.height, remote, clampToEdge)?.let { point ->
+            currentOnTouch(event.actionMasked, event.getPointerId(i).toLong(), point.first, point.second, event.getPressure(i))
+          }
+        }
+        true
       }
-      override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-      override fun surfaceDestroyed(holder: SurfaceHolder) {
-        attachedSurface?.let(onSurfaceDestroyed)
-        attachedSurface = null
-      }
-    }) }
-  }, update = { view ->
-    view.setOnTouchListener { touched, event ->
-      val remote = videoSize ?: return@setOnTouchListener false
-      val indices = if (event.actionMasked == MotionEvent.ACTION_MOVE) 0 until event.pointerCount else listOf(event.actionIndex)
-      indices.forEach { i -> mapPoint(event.getX(i), event.getY(i), touched.width, touched.height, remote)?.let {
-        point -> onTouch(event.actionMasked, event.getPointerId(i).toLong(), point.first, point.second, event.getPressure(i))
-      } }
-      true
     }
   })
 }
 
-private fun mapPoint(x: Float, y: Float, viewWidth: Int, viewHeight: Int, remote: VideoSize): Pair<Int, Int>? {
-  if (viewWidth == 0 || viewHeight == 0) return null
+internal fun mapPoint(
+  x: Float,
+  y: Float,
+  viewWidth: Int,
+  viewHeight: Int,
+  remote: VideoSize,
+  clampToEdge: Boolean = false,
+): Pair<Int, Int>? {
+  if (viewWidth <= 0 || viewHeight <= 0 || remote.width <= 0 || remote.height <= 0) return null
   val scale = minOf(viewWidth.toFloat() / remote.width, viewHeight.toFloat() / remote.height)
-  val w = remote.width * scale; val h = remote.height * scale
-  val left = (viewWidth - w) / 2f; val top = (viewHeight - h) / 2f
-  if (x !in left..left + w || y !in top..top + h) return null
-  return ((x - left) / scale).toInt() to ((y - top) / scale).toInt()
+  val w = remote.width * scale
+  val h = remote.height * scale
+  val left = (viewWidth - w) / 2f
+  val top = (viewHeight - h) / 2f
+  if (!clampToEdge && (x !in left..left + w || y !in top..top + h)) return null
+  val mappedX = ((x - left) / scale).toInt().coerceIn(0, remote.width - 1)
+  val mappedY = ((y - top) / scale).toInt().coerceIn(0, remote.height - 1)
+  return mappedX to mappedY
 }
 
 @Composable
@@ -1049,6 +1458,22 @@ private fun StatusPill(state: AdbConnectionState) {
   }
   Box(Modifier.background(color.copy(.12f), RoundedCornerShape(100)).padding(horizontal = 12.dp, vertical = 7.dp)) {
     Text(label, color = color, style = MaterialTheme.typography.labelLarge)
+  }
+}
+
+internal fun shouldKeepScreenOn(
+  connected: Boolean,
+  scrcpyState: ScrcpyState,
+  managingDevice: Boolean = false,
+): Boolean {
+  if (!connected || managingDevice) return false
+  return when (scrcpyState) {
+    ScrcpyState.InstallingServer,
+    ScrcpyState.StartingServer,
+    ScrcpyState.ConnectingStreams,
+    is ScrcpyState.Streaming -> true
+    ScrcpyState.Idle,
+    is ScrcpyState.Failed -> false
   }
 }
 

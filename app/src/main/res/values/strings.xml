@@ -161,4 +161,8 @@
     <string name="turn_screen_off">Turn screen off</string>
     <string name="turn_screen_on">Turn screen on</string>
     <string name="display_power_failed">Could not change display power</string>
+    <string name="in_app_rotation_title">In-app auto-rotation</string>
+    <string name="in_app_rotation_description">Allow AScrcpy to rotate with the sensor even when system rotation lock is on. Does not affect other apps.</string>
+    <string name="collapse_remote">Collapse floating remote</string>
+    <string name="drag_remote_handle">Drag floating remote</string>
 </resources>

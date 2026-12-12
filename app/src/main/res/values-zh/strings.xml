@@ -161,4 +161,8 @@
     <string name="turn_screen_off">关闭屏幕</string>
     <string name="turn_screen_on">打开屏幕</string>
     <string name="display_power_failed">无法切换屏幕开关</string>
+    <string name="in_app_rotation_title">App 内自动旋转</string>
+    <string name="in_app_rotation_description">开启后在 AScrcpy 内忽略系统旋转锁定并随方向旋转，不影响其他应用。</string>
+    <string name="collapse_remote">收起悬浮遥控器</string>
+    <string name="drag_remote_handle">拖动悬浮遥控器</string>
 </resources>
