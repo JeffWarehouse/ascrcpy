@@ -149,6 +149,12 @@ server shell 不能用简单的 `command &` 启动后立即关闭：部分系统
 
 ## 4. scrcpy 会话时序
 
+全屏和普通预览共用遥控器的“切换设备”入口。列表读取所有连接方式的 `connectionHistory`，
+按成功连接时记录的 key 标记当前项。普通表单选择历史仍只回填参数。切换时，`MainViewModel`
+先回填所选记录并清空配对码，取消并等待投屏启动任务结束，停止 scrcpy，断开 ADB，
+等待已有 Tailcat 转发进程退出。清理成功后才调用 `connect()`，沿用连接成功后的自动投屏流程。
+忙碌、当前项或已删除的记录不会触发断开。取消选择保留原会话，清理失败则停止切换。
+
 ```text
 MainViewModel       ScrcpyClient         AdbClient         target Android
      │                    │                  │                    │

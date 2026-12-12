@@ -88,6 +88,9 @@ Android TV that has no keyboard and no app store.
 - The app list can clear an app's data or uninstall it for the current device user after confirmation.
 - The app list shows package names and supports disabling or enabling apps for the current device user.
 - Persistent, searchable connection-host history with one-tap deletion.
+- In fullscreen or preview, tap the two arrows to the left of the remote's Up key to switch
+  to a recent TCP, Tailcat, or Tailcat wireless connection. The old session closes before the
+  new connection starts. Mirroring resumes automatically on success.
 - English and Simplified Chinese, including Android 13 per-app language selection.
 - Session state, error reporting, rotation and surface-recreation handling, and clean shutdown.
 
