@@ -149,7 +149,9 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     viewModel::stopQrPairing, connectUsb, viewModel::setTailcatAddress, viewModel::prepareWirelessPairing,
     viewModel::reconnectSavedWirelessDevice, viewModel::selectSavedWirelessDevice, viewModel.deviceClient,
     viewModel::selectConnectionHistory, viewModel::deleteConnectionHistory, viewModel::toggleDisplayPower,
-    viewModel::setAllowInAppRotation)
+    viewModel::setAllowInAppRotation,
+    onStreamQualityChange = viewModel::setStreamQuality,
+    onStreamAudioChange = viewModel::setStreamAudioEnabled)
 }
 
 @Composable
@@ -185,6 +187,8 @@ internal fun MainScreen(
   onDeleteConnectionHistory: (String) -> Unit = {},
   onToggleDisplayPower: () -> Unit = {},
   onAllowInAppRotationChange: (Boolean) -> Unit = {},
+  onStreamQualityChange: (StreamQuality) -> Unit = {},
+  onStreamAudioChange: (Boolean) -> Unit = {},
 ) {
   var fullscreen by remember(state.connected) { mutableStateOf(state.connected) }
   var managingDevice by rememberSaveable { mutableStateOf(false) }
@@ -218,6 +222,8 @@ internal fun MainScreen(
       onSelectConnectionHistory, onDeleteConnectionHistory,
       onOpenDevice = { fullscreen = false; managingDevice = true },
       onAllowInAppRotationChange = onAllowInAppRotationChange,
+      onStreamQualityChange = onStreamQualityChange,
+      onStreamAudioChange = onStreamAudioChange,
       previewControls = { FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower, remoteState, Modifier.fillMaxSize()) })
   }
   val payload = state.qrPayload
@@ -267,6 +273,8 @@ private fun NormalScreen(
   onDeleteConnectionHistory: (String) -> Unit,
   onOpenDevice: () -> Unit,
   onAllowInAppRotationChange: (Boolean) -> Unit,
+  onStreamQualityChange: (StreamQuality) -> Unit,
+  onStreamAudioChange: (Boolean) -> Unit,
   previewControls: @Composable () -> Unit,
 ) {
   Scaffold(modifier.fillMaxSize()) { padding ->
@@ -471,6 +479,7 @@ private fun NormalScreen(
           }
         }
       }
+      StreamSettingsCard(state.streamSettings, onStreamQualityChange, onStreamAudioChange)
       if (state.console.isNotBlank()) {
         Card(Modifier.fillMaxWidth()) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

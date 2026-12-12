@@ -71,6 +71,7 @@ Android TV that has no keyboard and no app store.
 - Bundled, matching scrcpy-server 4.0, started and stopped as part of the session.
 - Low-latency H.264 decoding into a `SurfaceView` via `MediaCodec`.
 - AAC audio forwarding from the target's system audio output on Android 11 or later. Library callers can turn it off per session with `ScrcpyConfig(audioEnabled = false)`.
+- The main screen's Mirroring settings save a Smooth, Clear, Data saver, or Original video preset and an audio forwarding toggle. Changes apply when you next start mirroring, including automatic start after connecting. Clear with audio on is the default. Original requests the device resolution at 16 Mbps and up to 60 fps, subject to encoder limits.
 - Single- and multi-pointer touch forwarding with pressure and correct coordinate mapping.
 - Automatic immersive preview after connecting, cutout- and notch-aware.
 - Draggable floating remote that snaps to an edge; drag it away from the edge and it opens into a

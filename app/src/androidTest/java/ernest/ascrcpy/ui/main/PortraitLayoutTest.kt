@@ -26,6 +26,48 @@ import org.junit.Test
 class PortraitLayoutTest {
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
+  @Test fun mirroringSettingsAreUsableInBothLanguagesAndThemes() {
+    val dark = mutableStateOf(false)
+    val language = mutableStateOf("en")
+    val settings = mutableStateOf(StreamSettings())
+    fun localizedContext() = rule.activity.createConfigurationContext(
+      Configuration(rule.activity.resources.configuration).apply {
+        setLocale(Locale.forLanguageTag(language.value))
+      },
+    )
+
+    rule.setContent {
+      CompositionLocalProvider(LocalContext provides localizedContext()) {
+        AScrcpyTheme(darkTheme = dark.value) {
+          MainScreen(MainUiState(streamSettings = settings.value),
+            {}, {}, {}, {}, {}, {}, {}, {}, {}, { _, _, _, _, _ -> }, {}, {},
+            onStreamQualityChange = { settings.value = settings.value.copy(quality = it) },
+            onStreamAudioChange = { settings.value = settings.value.copy(audioEnabled = it) },
+          )
+        }
+      }
+    }
+
+    for (locale in listOf("en", "zh")) for (night in listOf(false, true)) {
+      rule.runOnIdle {
+        dark.value = night
+        language.value = locale
+        settings.value = StreamSettings()
+      }
+      val resources = localizedContext()
+      rule.onNodeWithText(resources.getString(R.string.stream_settings_title))
+        .performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText(resources.getString(R.string.stream_quality_clear))
+        .performScrollTo().assertIsDisplayed().assertIsSelected()
+      val dataSaver = rule.onNodeWithText(resources.getString(R.string.stream_quality_data_saver))
+      dataSaver.performScrollTo().assertIsDisplayed().performClick()
+      dataSaver.assertIsSelected()
+      val audio = rule.onNodeWithText(resources.getString(R.string.stream_audio_title))
+      audio.performScrollTo().assertIsDisplayed().assertIsOn().performClick()
+      audio.assertIsOff()
+    }
+  }
+
   @Test fun connectedActionsRemainSingleLineAndDoNotOverlap() {
     val dark = mutableStateOf(false)
     val language = mutableStateOf("en")
