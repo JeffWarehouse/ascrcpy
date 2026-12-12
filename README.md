@@ -79,6 +79,9 @@ Android TV that has no keyboard and no app store.
   On the main screen, the remote stays inside the video preview without covering connection actions.
 - Long-press the docked icon to switch between the full-screen preview and the main screen.
 - Use the expanded remote's top-left button for the same full-screen switch.
+- The expanded remote also opens text input in either preview mode. ASCII uses direct text input,
+  while Unicode can be pasted through the target clipboard. The clear action sends 40 backspaces
+  to the focused field.
 - Open Device management from the connected home screen to run shell commands, view installed apps,
   and browse remote files. Files and folders can be downloaded to a selected local directory;
   remote deletion requires confirmation.

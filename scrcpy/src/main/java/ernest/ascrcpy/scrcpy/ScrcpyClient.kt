@@ -135,6 +135,18 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
         controller?.injectKey(action, keyCode)
     }
 
+    suspend fun injectKeyTap(keyCode: Int, count: Int = 1) {
+        controller?.injectKeyTap(keyCode, count)
+    }
+
+    suspend fun injectText(text: String) {
+        controller?.injectText(text)
+    }
+
+    suspend fun setClipboard(text: String, paste: Boolean = false, sequence: Long = 0L) {
+        controller?.setClipboard(text, paste, sequence)
+    }
+
     suspend fun toggleDisplayPower() {
         displayPowerMutex.lock()
         try {

@@ -108,7 +108,7 @@ Tailcat 连接由 `app` 的 `TailcatForwarder` 管理官方 Tailcat 进程。它
 | `ScrcpyClient` | 上传/启动 server、打开通道、管理协程与关闭顺序 |
 | `VideoStreamDecoder` | 解析 codec/session/frame 元数据并驱动 `MediaCodec` |
 | `AudioStreamReader` / `AudioStreamDecoder` | 解析 AAC 音频包，通过 `MediaCodec` 解码并用 `AudioTrack` 播放 |
-| `ControlMessageWriter` | 序列化触摸、按键和显示电源控制消息 |
+| `ControlMessageWriter` | 序列化触摸、按键、文字输入、设置目标剪贴板和显示电源控制消息 |
 | `ScrcpyConfig` | 分辨率、视频码率、最大帧率及音频开关 |
 | `ScrcpyState` | 安装、启动、连接、播放、失败状态 |
 
@@ -230,6 +230,10 @@ message。MOVE 事件会为所有当前 pointer 分别发送消息。
 fit-center 策略居中显示，多余区域保持黑色，不拉伸或裁剪被控设备画面。
 
 控制消息采用大端序，包含 action、pointer id、远端坐标、远端尺寸、pressure 与 button flags。
+
+全屏和普通预览的浮动遥控器都提供文字输入。`MainViewModel` 通过 `ScrcpyClient.injectText()` 发送 ASCII，
+通过 `setClipboard(..., paste = true)` 粘贴其他 Unicode 文本，也允许用户显式选择剪贴板粘贴。
+清空远端输入框使用 `injectKeyTap()` 向焦点控件发送 40 次退格。
 
 ## 7. 状态与所有权
 
