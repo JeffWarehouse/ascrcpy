@@ -1,5 +1,8 @@
 package ernest.ascrcpy.ui.device
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import ernest.ascrcpy.R
 import ernest.ascrcpy.adb.AdbClient
 import ernest.ascrcpy.theme.WeChatBrand
@@ -64,12 +67,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ernest.ascrcpy.adb.AdbConnectionState
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal fun initialDeviceTab(initialTab: Int): Int = if (initialTab in 0..2) initialTab else 0
+
+private data class Upload(val uri: Uri, val directory: String, val path: String)
+
+private suspend fun Context.documentName(uri: Uri): String = withContext(Dispatchers.IO) {
+    val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    requireNotNull(name?.takeIf { it.isNotBlank() }) { getString(R.string.invalid_document_name) }
+}
+
+private suspend fun <T> Context.readDocument(uri: Uri, read: suspend (InputStream) -> T): T =
+    withContext(Dispatchers.IO) {
+        requireNotNull(contentResolver.openInputStream(uri)) { getString(R.string.cannot_open_document) }
+            .use { read(it) }
+    }
 
 @Composable
 fun DeviceScreen(
@@ -95,6 +113,7 @@ fun DeviceScreen(
     var requestedPath by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
     var pendingDownload by remember { mutableStateOf<RemoteFile?>(null) }
+    var pendingOverwrite by remember { mutableStateOf<Upload?>(null) }
     var pendingDelete by remember { mutableStateOf<RemoteFile?>(null) }
     var pendingAppAction by remember { mutableStateOf<Pair<AppInfo, AppAction>?>(null) }
     val failed = stringResource(R.string.status_operation_failed)
@@ -108,6 +127,77 @@ fun DeviceScreen(
             catch (error: CancellationException) { throw error }
             catch (error: Exception) { status = "$failed ${error.message ?: error.javaClass.simpleName}" }
             finally { loading = false }
+        }
+    }
+
+    suspend fun refreshAfterTransfer(message: String, refresh: suspend () -> Unit) {
+        status = message
+        try {
+            refresh()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            status = context.getString(R.string.status_transfer_refresh_failed, message)
+        }
+    }
+
+    suspend fun upload(file: Upload) {
+        status = context.getString(R.string.status_uploading, file.path)
+        context.readDocument(file.uri) { manager.uploadFile(it, file.path) }
+        refreshAfterTransfer(context.getString(R.string.status_uploaded, file.path)) {
+            if (currentPath == file.directory) {
+                val updated = manager.files(file.directory)
+                if (currentPath == file.directory) files = updated
+            }
+        }
+    }
+
+    val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runOperation {
+            val directory = currentPath
+            status = context.getString(R.string.status_opening_document)
+            val name = context.documentName(uri)
+            val path = try {
+                DeviceManager.uploadPath(directory, name)
+            } catch (_: IllegalArgumentException) {
+                status = context.getString(R.string.invalid_document_name)
+                return@runOperation
+            }
+            val file = Upload(uri, directory, path)
+            // The directory can change while the system document picker is open.
+            val existing = manager.files(directory).firstOrNull { it.path == path }
+            when {
+                existing == null -> upload(file)
+                existing.type != "file" -> status = context.getString(R.string.upload_conflict, path)
+                else -> {
+                    status = ""
+                    pendingOverwrite = file
+                }
+            }
+        }
+    }
+
+    val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runOperation {
+            status = context.getString(R.string.status_opening_document)
+            val name = context.documentName(uri)
+            if (!name.endsWith(".apk", ignoreCase = true)) {
+                status = context.getString(R.string.invalid_apk)
+                return@runOperation
+            }
+            status = context.getString(R.string.status_installing_apk, name)
+            val result = try {
+                context.readDocument(uri) { manager.installApk(it, name) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                status = context.getString(R.string.status_install_failed,
+                    (error.message ?: error.javaClass.simpleName).take(200))
+                return@runOperation
+            }
+            val message = if (result.temporaryFileRemoved) R.string.status_apk_installed
+                else R.string.status_apk_cleanup_failed
+            refreshAfterTransfer(context.getString(message, name)) { apps = manager.applications() }
         }
     }
 
@@ -140,6 +230,28 @@ fun DeviceScreen(
             files = emptyList()
             runOperation { files = manager.files(currentPath) }
         }
+    }
+
+    pendingOverwrite?.let { file ->
+        AlertDialog(
+            onDismissRequest = { pendingOverwrite = null },
+            title = { Text(stringResource(R.string.overwrite_title)) },
+            text = { Text(stringResource(R.string.overwrite_confirm, file.path)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingOverwrite = null
+                    runOperation { upload(file) }
+                }, enabled = isConnected && !loading, shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                    Text(stringResource(R.string.overwrite), maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOverwrite = null }, shape = MaterialTheme.shapes.small) {
+                    Text(stringResource(R.string.cancel), maxLines = 1, softWrap = false)
+                }
+            },
+        )
     }
 
     pendingDelete?.let { entry ->
@@ -292,9 +404,15 @@ fun DeviceScreen(
                 1 -> LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.app_count, apps.size), Modifier.weight(1f),
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.app_count, apps.size), Modifier.align(Alignment.CenterVertically),
                                 style = MaterialTheme.typography.titleMedium)
+                            Button(onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive")) },
+                                enabled = isConnected && !loading, shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.width(IntrinsicSize.Max)) {
+                                Text(stringResource(R.string.install_apk), maxLines = 1, softWrap = false)
+                            }
                             TextButton(onClick = { runOperation { apps = manager.applications() } }, enabled = !loading, shape = MaterialTheme.shapes.small, modifier = Modifier.width(IntrinsicSize.Max)) {
                                 Text(stringResource(R.string.refresh), maxLines = 1, softWrap = false)
                             }
@@ -342,8 +460,11 @@ fun DeviceScreen(
                 2 -> Column(Modifier.fillMaxSize()) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                            Text(stringResource(R.string.remote_storage), style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.remote_storage), Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                Text(stringResource(R.string.file_count, files.size), style = MaterialTheme.typography.bodySmall)
+                            }
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 val parts = currentPath.split('/').filter { it.isNotEmpty() }
@@ -365,9 +486,13 @@ fun DeviceScreen(
                                 TextButton(onClick = { currentPath = DeviceManager.normalize(pathInput.trim()) },
                                     enabled = !loading, shape = MaterialTheme.shapes.small, modifier = Modifier.width(IntrinsicSize.Max)) { Text(stringResource(R.string.go_to_path), maxLines = 1, softWrap = false) }
                             }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(stringResource(R.string.file_count, files.size), Modifier.weight(1f),
-                                    style = MaterialTheme.typography.bodySmall)
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { uploadPicker.launch(arrayOf("*/*")) },
+                                    enabled = isConnected && !loading, shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.width(IntrinsicSize.Max)) {
+                                    Text(stringResource(R.string.upload), maxLines = 1, softWrap = false)
+                                }
                                 TextButton(onClick = {
                                     currentPath = DeviceManager.parent(currentPath); pathInput = currentPath
                                 }, enabled = currentPath != "/", shape = MaterialTheme.shapes.small, modifier = Modifier.width(IntrinsicSize.Max)) { Text(stringResource(R.string.parent_folder), maxLines = 1, softWrap = false) }

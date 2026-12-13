@@ -5,19 +5,24 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import ernest.ascrcpy.adb.AdbClient
 import ernest.ascrcpy.adb.AdbChannel
+import ernest.ascrcpy.adb.AdbCommandResult
 import ernest.ascrcpy.adb.AdbException
 import ernest.ascrcpy.adb.AdbProtocolException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 data class AppInfo(val packageName: String, val versionName: String, val versionCode: String,
     val system: Boolean, val enabled: Boolean = true)
 enum class AppAction { CLEAR_DATA, DISABLE, ENABLE, UNINSTALL }
+data class ApkInstallResult(val temporaryFileRemoved: Boolean)
 data class RemoteFile(val name: String, val path: String, val mode: Int, val size: Long, val modifiedSeconds: Long) {
     val directory: Boolean get() = mode and 0xF000 == 0x4000
     val type: String get() = when (mode and 0xF000) {
@@ -57,6 +62,19 @@ class DeviceManager(private val context: Context, private val client: AdbClient)
         listRemoteFiles(normalized)
             .sortedWith(compareByDescending<RemoteFile> { it.directory }.thenBy { it.name.lowercase() })
     }
+
+    /** The caller owns the stream. Default mode is 0644. */
+    suspend fun uploadFile(inputStream: InputStream, remotePath: String, permissions: Int = 0x1A4) =
+        withContext(Dispatchers.IO) {
+            validateUploadPath(remotePath)
+            client.push(inputStream, remotePath, permissions)
+        }
+
+    suspend fun installApk(inputStream: InputStream, displayName: String): ApkInstallResult =
+        withContext(Dispatchers.IO) {
+            installApkForUser(displayName, currentUserId(), push = { uploadFile(inputStream, it) },
+                shell = { client.shell(it) })
+        }
 
     suspend fun download(entry: RemoteFile, treeUri: Uri, progress: (String) -> Unit) = withContext(Dispatchers.IO) {
         val root = requireNotNull(DocumentFile.fromTreeUri(context, treeUri)) { "Unable to access selected folder" }
@@ -103,6 +121,47 @@ class DeviceManager(private val context: Context, private val client: AdbClient)
 
     companion object {
         private const val DELETE_EXIT_MARKER = "__ADB_DELETE_EXIT__:"
+        private fun validateUploadPath(path: String) {
+            require(path.startsWith('/') && !path.endsWith('/') && '\u0000' !in path &&
+                path.split('/').none { it == "." || it == ".." })
+        }
+
+        internal fun uploadPath(directory: String, displayName: String): String {
+            require(displayName.isNotBlank() && displayName != "." && displayName != ".." &&
+                displayName.none { it == '/' || it == '\\' || it.isISOControl() })
+            return child(normalize(directory), displayName).also { validateUploadPath(it) }
+        }
+
+        internal suspend fun installApkForUser(
+            displayName: String,
+            userId: Int,
+            push: suspend (String) -> Unit,
+            shell: suspend (String) -> AdbCommandResult,
+        ): ApkInstallResult {
+            require(userId >= 0 && displayName.endsWith(".apk", ignoreCase = true))
+            val path = "/data/local/tmp/ascrcpy-${UUID.randomUUID()}.apk"
+            val removed: Boolean
+            try {
+                push(path)
+                val result = shell("pm install -r --user $userId ${quote(path)}")
+                val output = result.text().trim()
+                check((result.exitCode == null || result.exitCode == 0) && output == "Success") {
+                    output.ifBlank { "pm install (exit code ${result.exitCode})" }
+                }
+            } finally {
+                // A failed push may already have created a partial APK. Preserve the original error.
+                removed = withContext(NonCancellable) {
+                    try {
+                        val cleanup = shell("rm -f -- ${quote(path)}")
+                        (cleanup.exitCode == null || cleanup.exitCode == 0) && cleanup.text().isBlank()
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            }
+            return ApkInstallResult(removed)
+        }
+
         internal fun appCommand(action: AppAction, packageName: String, userId: Int): String {
             require(userId >= 0 && packageName.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))) {
                 "Invalid package name or device user"
