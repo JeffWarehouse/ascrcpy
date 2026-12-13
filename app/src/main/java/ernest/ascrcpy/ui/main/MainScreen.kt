@@ -162,6 +162,12 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
   )
 }
 
+internal enum class DeviceEntry(val initialTab: Int) {
+  Closed(0), Management(0), FileTransfer(2);
+
+  val managingDevice: Boolean get() = this != Closed
+}
+
 @Composable
 internal fun MainScreen(
   state: MainUiState,
@@ -203,18 +209,19 @@ internal fun MainScreen(
   onSwitchDevice: (String) -> Unit = {},
 ) {
   var fullscreen by remember(state.connected) { mutableStateOf(state.connected) }
-  var managingDevice by rememberSaveable { mutableStateOf(false) }
+  var deviceEntry by rememberSaveable { mutableStateOf(DeviceEntry.Closed) }
+  val managingDevice = deviceEntry.managingDevice
   var showTextInputDialog by rememberSaveable(state.connected) { mutableStateOf(false) }
   var showDevicePicker by rememberSaveable(state.connected) { mutableStateOf(false) }
   var textInputDraft by rememberSaveable { mutableStateOf("") }
   val remoteState = rememberSaveable(saver = FloatingRemoteStateSaver) { FloatingRemoteState() }
-  BackHandler(managingDevice) { managingDevice = false }
+  BackHandler(managingDevice) { deviceEntry = DeviceEntry.Closed }
   ImmersiveMode(state.connected && fullscreen && !managingDevice)
   if (managingDevice && deviceClient != null) {
-    DeviceScreen(deviceClient, onBack = { managingDevice = false }, onDisconnect = {
+    DeviceScreen(deviceClient, onBack = { deviceEntry = DeviceEntry.Closed }, onDisconnect = {
       onDisconnect()
-      managingDevice = false
-    })
+      deviceEntry = DeviceEntry.Closed
+    }, initialTab = deviceEntry.initialTab)
     return
   }
   val videoSize = (state.scrcpyState as? ScrcpyState.Streaming)?.videoSize
@@ -237,7 +244,7 @@ internal fun MainScreen(
       onMethodChange, onPairingHostChange, onPairingPortChange, onPairingCodeChange, onPair, onStartQr, onConnectUsb,
       onTailcatAddressChange, onPrepareWirelessPairing, onReconnectSavedWireless, onSelectSavedWireless,
       onSelectConnectionHistory, onDeleteConnectionHistory,
-      onOpenDevice = { fullscreen = false; managingDevice = true },
+      onOpenDevice = { entry -> fullscreen = false; deviceEntry = entry },
       onAllowInAppRotationChange = onAllowInAppRotationChange,
       onStreamQualityChange = onStreamQualityChange,
       onStreamAudioChange = onStreamAudioChange,
@@ -327,7 +334,7 @@ private fun NormalScreen(
   onSelectSavedWireless: (String) -> Unit,
   onSelectConnectionHistory: (String) -> Unit,
   onDeleteConnectionHistory: (String) -> Unit,
-  onOpenDevice: () -> Unit,
+  onOpenDevice: (DeviceEntry) -> Unit,
   onAllowInAppRotationChange: (Boolean) -> Unit,
   onStreamQualityChange: (StreamQuality) -> Unit,
   onStreamAudioChange: (Boolean) -> Unit,
@@ -505,7 +512,14 @@ private fun NormalScreen(
           FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.connected) {
-              OutlinedButton(onOpenDevice, modifier = Modifier.width(IntrinsicSize.Max), enabled = !state.busy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.device_management), maxLines = 1, softWrap = false) }
+              OutlinedButton({ onOpenDevice(DeviceEntry.Management) }, modifier = Modifier.width(IntrinsicSize.Max), enabled = !state.busy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.device_management), maxLines = 1, softWrap = false) }
+              val transferDescription = stringResource(R.string.file_transfer_description)
+              OutlinedButton(
+                onClick = { onOpenDevice(DeviceEntry.FileTransfer) },
+                modifier = Modifier.width(IntrinsicSize.Max).semantics { contentDescription = transferDescription },
+                enabled = !state.busy,
+                shape = MaterialTheme.shapes.small,
+              ) { Text(stringResource(R.string.file_transfer), maxLines = 1, softWrap = false) }
               Button(onStartMirroring, modifier = Modifier.width(IntrinsicSize.Max), enabled = !state.busy && state.scrcpyState !is ScrcpyState.Streaming, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.start_mirroring), maxLines = 1, softWrap = false) }
               OutlinedButton(onDisconnect, modifier = Modifier.width(IntrinsicSize.Max), enabled = !state.busy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.disconnect), maxLines = 1, softWrap = false) }
             } else {

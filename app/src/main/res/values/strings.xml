@@ -150,6 +150,8 @@
     <string name="remote_storage">REMOTE STORAGE</string>
     <string name="file_count">%1$d items</string>
     <string name="device_management">Device management</string>
+    <string name="file_transfer">Transfer files</string>
+    <string name="file_transfer_description">Open Files to browse and download files from the connected device</string>
     <string name="toggle_fullscreen">Toggle mirror fullscreen</string>
     <string name="file_summary">%1$s · %2$s · %3$s</string>
     <string name="method_tailcat_wireless">Tailcat wireless pairing</string>
