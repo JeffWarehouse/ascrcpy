@@ -86,6 +86,9 @@ Android TV that has no keyboard and no app store.
   and browse remote files. Tap **Transfer files** on the same screen to open the Files tab directly.
   Files and folders can be downloaded to a selected local directory;
   remote deletion requires confirmation.
+- In **Files**, tap **Upload** to send one local file to the current remote folder. Confirm before
+  replacing an existing file. In **Apps**, tap **Install APK** to install or update a single APK
+  for the current device user. Confirm on the target device if prompted.
 - The app list can clear an app's data or uninstall it for the current device user after confirmation.
 - The app list shows package names and supports disabling or enabling apps for the current device user.
 - Persistent, searchable connection-host history with one-tap deletion.

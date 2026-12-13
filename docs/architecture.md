@@ -53,6 +53,8 @@ app ──► scrcpy ──► adb
   连接后，「设备管理」和「传文件」共用 `DeviceScreen`，分别通过 `initialTab` 打开命令页（0）和文件页（2）。
   初始值仅在首次进入时生效，超出 0–2 时回到命令页；
 - `ui/device`：共用当前 ADB 会话的命令、应用管理与文件浏览页面；应用列表显示包名及当前用户的停用状态，数据清空、停用/启用和当前用户卸载通过包管理器命令执行并校验结果，文件下载使用系统目录选择器，目录读取通过公共 `AdbChannel` 的 `sync: LIST` 服务完成；
+  - 上传和安装通过 SAF `OpenDocument` 单选文件，界面在 IO 线程打开并关闭输入流。上传前重新列目录，遇同名普通文件需确认，目录和链接不覆盖。`DeviceManager.uploadFile` 调用 `AdbClient.push` 流式写入，默认权限为 `0644`。
+  - `DeviceManager.installApk` 查询当前用户，将 APK 推送至 `/data/local/tmp/` 下的随机临时路径，执行 `pm install -r --user <id> <path>`，校验输出和可用的退出码。无论推送或安装是否成功，都尝试清理临时文件。成功后刷新对应列表，刷新失败单独提示。
 - `assets/scrcpy-server-v4.0`：与客户端协议严格匹配的服务端二进制。
 
 `app` 是组合根，只负责调用库接口，不应实现 ADB framing 或 scrcpy 二进制协议。

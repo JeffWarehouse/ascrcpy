@@ -1,14 +1,90 @@
 package ernest.ascrcpy.ui.device
 
 import ernest.ascrcpy.adb.AdbChannel
+import ernest.ascrcpy.adb.AdbCommandResult
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeviceManagerTest {
+    @Test fun uploadUsesOneFileNameInTheCurrentDirectory() {
+        assertEquals("/a.txt", DeviceManager.uploadPath("/", "a.txt"))
+        assertEquals("/sdcard/Download/周报 1's.pdf",
+            DeviceManager.uploadPath("sdcard//Download/", "周报 1's.pdf"))
+        assertTrue(runCatching { DeviceManager.uploadPath("/sdcard/../", "a.txt") }.isFailure)
+        for (name in listOf("", " ", ".", "..", "../x", "/x", "a/b", "a\\b", "x\u0000y", "x\ny")) {
+            assertTrue(runCatching { DeviceManager.uploadPath("/sdcard", name) }.isFailure)
+        }
+    }
+
+    @Test fun installsOnlyForCurrentUserUsingGeneratedPathAndRemovesIt() = runBlocking {
+        val calls = mutableListOf<String>()
+        val result = DeviceManager.installApkForUser("a'; echo test.APK", 10, push = { calls += it }) {
+            calls += it
+            if (it.startsWith("pm ")) commandResult("Success\n") else commandResult("")
+        }
+        val path = calls.first()
+        assertTrue(path.matches(Regex("/data/local/tmp/ascrcpy-[0-9a-f-]{36}\\.apk")))
+        assertEquals(listOf(path, "pm install -r --user 10 '$path'", "rm -f -- '$path'"), calls)
+        assertTrue(result.temporaryFileRemoved)
+    }
+
+    @Test fun rejectsInvalidApkOrUserBeforePush() = runBlocking {
+        val calls = mutableListOf<String>()
+        for ((name, user) in listOf("a.apk.zip" to 0, "a.apk" to -1)) {
+            val result = runCatching {
+                DeviceManager.installApkForUser(name, user, push = { calls += it }) {
+                    calls += it
+                    commandResult("")
+                }
+            }
+            assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun installChecksOutputAndExitCodeEvenWhenCleanupFails() = runBlocking {
+        for ((output, code) in listOf("Failure [INSTALL_FAILED_USER_RESTRICTED]" to 0, "Success" to 1)) {
+            val calls = mutableListOf<String>()
+            val result = runCatching {
+                DeviceManager.installApkForUser("a.apk", 0, push = { calls += it }) {
+                    calls += it
+                    if (it.startsWith("rm ")) error("cleanup failed")
+                    commandResult(output, code)
+                }
+            }
+            assertEquals(output, result.exceptionOrNull()?.message)
+            assertEquals("rm -f -- '${calls.first()}'", calls.last())
+        }
+    }
+
+    @Test fun removesPartialApkWithoutInstallingAfterPushFailureOrCancellation() = runBlocking {
+        for (failure in listOf(IllegalStateException("push failed"), CancellationException())) {
+            val calls = mutableListOf<String>()
+            val result = runCatching {
+                DeviceManager.installApkForUser("a.apk", 0, push = { calls += it; throw failure }) {
+                    calls += it
+                    commandResult("")
+                }
+            }
+            assertEquals(failure, result.exceptionOrNull())
+            assertEquals(listOf(calls.first(), "rm -f -- '${calls.first()}'"), calls)
+        }
+    }
+
+    @Test fun reportsCleanupFailureSeparatelyAfterSuccessfulInstall() = runBlocking {
+        val result = DeviceManager.installApkForUser("a.apk", 0, push = {}) {
+            if (it.startsWith("pm ")) commandResult("Success") else commandResult("denied", 1)
+        }
+        assertTrue(!result.temporaryFileRemoved)
+    }
+
+    private fun commandResult(output: String, exitCode: Int = 0) = AdbCommandResult(output.toByteArray(), exitCode)
+
     @Test fun listsSyncEntriesAndSkipsDotDirectory() = runBlocking {
         val input = dent(".", 0x4000, 0, 0) + dent("hello.txt", 0x8000, 42, 123) + done()
         val channel = FakeChannel(input)
