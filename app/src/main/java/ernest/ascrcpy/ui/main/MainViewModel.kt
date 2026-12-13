@@ -18,8 +18,9 @@ import ernest.ascrcpy.adb.AdbDevice
 import ernest.ascrcpy.adb.DefaultAdbClient
 import ernest.ascrcpy.adb.transport.UsbAdbTransport
 import ernest.ascrcpy.scrcpy.ScrcpyClient
-import ernest.ascrcpy.scrcpy.ScrcpyConfig
 import ernest.ascrcpy.scrcpy.ScrcpyState
+import ernest.ascrcpy.service.MirroringSessionController
+import ernest.ascrcpy.service.SessionConsoleEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,9 +29,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
@@ -115,10 +114,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val savedWirelessDevices = loadSavedWirelessDevices()
   private val connectionHistory = loadConnectionHistory()
   private val initialSettings = loadInitialSettings(preferences, streamSettingsStore.load())
-  private val client: AdbClient = DefaultAdbClient.factory(application).create()
+  private val sessionController = MirroringSessionController.get(application)
+  private val client: AdbClient get() = sessionController.client
   internal val deviceClient: AdbClient get() = client
-  private val scrcpy = ScrcpyClient(client)
-  private val tailcat = TailcatForwarder(application)
+  private val scrcpy: ScrcpyClient get() = sessionController.scrcpy
+  private val tailcat get() = sessionController.tailcat
   private val usbManager = application.getSystemService(Context.USB_SERVICE) as UsbManager
   private var qrDiscovery: WirelessAdbDiscovery? = null
   private var codeDiscovery: WirelessAdbDiscovery? = null
@@ -131,24 +131,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     connectionHistory = connectionHistory,
     savedWirelessDevices = savedWirelessDevices,
   ))
-  private var surface: Surface? = null
-  private var mirrorJob: Job? = null
-  private var surfaceStartJob: Job? = null
-  private var requestedStreamConfig: ScrcpyConfig? = null
   private val touchDispatcher = SerialTouchDispatcher(viewModelScope) { action, pointerId, x, y, pressure ->
     scrcpy.injectTouch(action, pointerId, x, y, pressure)
   }
 
   init {
     restoreSavedWirelessPairing()
+    viewModelScope.launch {
+      sessionController.consoleEvents.collect { event ->
+        when (event) {
+          SessionConsoleEvent.StartingScrcpy ->
+            form.update { copy(console = string(R.string.log_starting_scrcpy)) }
+          is SessionConsoleEvent.Failure ->
+            form.update { copy(console = event.stackTrace) }
+          is SessionConsoleEvent.Disconnected -> {
+            val text = event.failureMessage?.let {
+              string(R.string.log_disconnect_failed, it)
+            } ?: string(R.string.log_disconnected)
+            form.update { copy(console = text) }
+          }
+        }
+      }
+    }
   }
 
-  val uiState: StateFlow<MainUiState> = combine(form, client.state, scrcpy.state, scrcpy.displayPower) { current, connection, scrcpyState, displayPower ->
-    val sessionMessage = scrcpySessionMessage(scrcpyState, string(R.string.unknown_error))
+  private val sessionFlow = combine(
+    client.state,
+    scrcpy.state,
+    scrcpy.displayPower,
+    sessionController.activeConnectionKey,
+    sessionController.startingMirroring,
+  ) { connection, scrcpyState, displayPower, activeKey, startingMirroring ->
+    SessionUiSnapshot(connection, scrcpyState, displayPower, activeKey, startingMirroring)
+  }
+
+  val uiState: StateFlow<MainUiState> = combine(form, sessionFlow) { current, session ->
+    val sessionMessage = scrcpySessionMessage(session.scrcpyState, string(R.string.unknown_error))
     current.copy(
-      connectionState = connection,
-      scrcpyState = scrcpyState,
-      displayPower = displayPower,
+      busy = current.busy || session.startingMirroring,
+      activeConnectionKey = session.activeConnectionKey ?: current.activeConnectionKey.takeIf {
+        session.connectionState is AdbConnectionState.Connected
+      },
+      connectionState = session.connectionState,
+      scrcpyState = session.scrcpyState,
+      displayPower = session.displayPower,
       console = sessionMessage?.let { string(it.resourceId, *it.arguments.toTypedArray()) } ?: current.console,
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialSettings)
@@ -645,88 +671,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { form.disconnectSession(::closeSession) }
   }
 
-  private suspend fun closeSession(): Boolean {
-    requestedStreamConfig = null
-    val failure = try {
-      try {
-        surfaceStartJob?.cancelAndJoin()
-        mirrorJob?.cancelAndJoin()
-        scrcpy.stop()
-        client.disconnect()
-      } finally {
-        check(tailcat.stop()?.await() != false) { string(R.string.tailcat_stop_failed) }
-      }
-      null
-    } catch (error: CancellationException) {
-      throw error
-    } catch (error: Exception) {
-      error
-    }
-    form.update {
-      copy(
-        activeConnectionKey = activeConnectionKey.takeIf { client.state.value is AdbConnectionState.Connected },
-        console = failure?.let {
-          string(R.string.log_disconnect_failed, it.message ?: string(R.string.unknown_error))
-        } ?: string(R.string.log_disconnected),
-      )
-    }
-    return failure == null && client.state.value == AdbConnectionState.Disconnected
-  }
+  private suspend fun closeSession(): Boolean = sessionController.closeSession()
 
-  fun attachSurface(value: Surface) {
-    surface = value
-    scheduleMirroring(SURFACE_SETTLE_DELAY_MILLIS)
-  }
+  fun attachSurface(value: Surface) = sessionController.attachSurface(value)
 
-  fun detachSurface(value: Surface) {
-    if (surface !== value) return
-    surface = null
-    surfaceStartJob?.cancel()
-    mirrorJob?.cancel()
-    scrcpy.stop()
-  }
+  fun detachSurface(value: Surface) = sessionController.detachSurface(value)
 
-  fun startMirroring() {
-    requestMirroring()
-    scheduleMirroring()
-  }
+  fun startMirroring() = sessionController.startMirroring(form.value.streamSettings.toScrcpyConfig())
 
-  private fun requestMirroring() {
-    requestedStreamConfig = form.value.streamSettings.toScrcpyConfig()
-  }
+  private fun requestMirroring() = sessionController.requestMirroring(form.value.streamSettings.toScrcpyConfig())
 
-  private fun scheduleMirroring(delayMillis: Long = 0) {
-    surfaceStartJob?.cancel()
-    surfaceStartJob = viewModelScope.launch {
-      if (delayMillis > 0) delay(delayMillis)
-      startMirroringIfReady()
-    }
-  }
+  private fun scheduleMirroring(delayMillis: Long = 0) = sessionController.scheduleMirroring(delayMillis)
 
-  private fun startMirroringIfReady() {
-    val config = requestedStreamConfig ?: return
-    val output = surface
-    val streamState = scrcpy.state.value
-    if (client.state.value !is AdbConnectionState.Connected || output == null || !output.isValid ||
-      mirrorJob?.isActive == true || (streamState !is ScrcpyState.Idle && streamState !is ScrcpyState.Failed)
-    ) return
-    mirrorJob = viewModelScope.launch {
-      form.update { copy(busy = true, console = string(R.string.log_starting_scrcpy)) }
-      runCatching {
-        getApplication<Application>().assets.open("scrcpy-server-v4.0").use { server ->
-          scrcpy.start(server, output, config)
-        }
-      }.onFailure { error -> form.update { copy(console = error.stackTraceToString()) } }
-      form.update { copy(busy = false) }
-    }
-  }
-
-  fun stopMirroring() {
-    requestedStreamConfig = null
-    surfaceStartJob?.cancel()
-    mirrorJob?.cancel()
-    scrcpy.stop()
-  }
+  fun stopMirroring() = sessionController.stopMirroring()
 
   fun injectTouch(action: Int, pointerId: Long, x: Int, y: Int, pressure: Float) {
     touchDispatcher.enqueue(action, pointerId, x, y, pressure)
@@ -796,9 +753,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     stopQrPairing()
     stopSavedReconnect()
     codeDiscovery?.stop(); codeDiscovery = null
-    scrcpy.close()
-    client.close()
-    tailcat.close()
+    // Long-lived session ownership stays in MirroringSessionController so mirroring survives UI recreation.
   }
 
   private fun rememberHost(host: String) {
@@ -819,6 +774,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     val updated = updateConnectionHistory(form.value.connectionHistory, entry, MAX_CONNECTION_HISTORY_PER_METHOD)
     persistConnectionHistory(updated)
+    sessionController.setActiveConnectionKey(entry.key)
     form.update { copy(connectionHistory = updated, activeConnectionKey = entry.key) }
   }
 
@@ -899,9 +855,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     const val MAX_CONNECTION_HISTORY_PER_METHOD = 10
     val HISTORY_METHODS = setOf(ConnectionMethod.TCP, ConnectionMethod.TAILCAT,
       ConnectionMethod.TAILCAT_WIRELESS)
-    const val SURFACE_SETTLE_DELAY_MILLIS = 300L
   }
 }
+
+private data class SessionUiSnapshot(
+  val connectionState: AdbConnectionState,
+  val scrcpyState: ScrcpyState,
+  val displayPower: Boolean,
+  val activeConnectionKey: String?,
+  val startingMirroring: Boolean,
+)
 
 private fun logTailcatFailure(stage: String, error: Exception) {
   // Exception messages may contain endpoint details, so log only the failure class.

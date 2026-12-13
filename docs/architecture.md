@@ -262,12 +262,14 @@ Idle → InstallingServer → StartingServer → ConnectingStreams → Streaming
   └──────────────────────────── stop/close ───────────────────────┘
 ```
 
-`MainViewModel` 是当前 UI 会话所有者：
+`MirroringSessionController` 与 `MirroringService` 持有长生命周期会话：
 
 - Activity/Compose 提供和销毁 `Surface`；
-- ViewModel 创建并关闭 `AdbClient`、`ScrcpyClient`；
+- `MirroringSessionController` 拥有 `AdbClient`、`ScrcpyClient`、`TailcatForwarder` 及会话状态，不在 `MainViewModel.onCleared()` 中销毁；
+- `MirroringService` 以 `connectedDevice` 前台服务类型运行保活通知（含「断开」操作按钮），避免切后台被系统回收；
+- `Surface` 销毁时仅解绑输出（解码器继续消费帧但不渲染），`Surface` 重建后通过 `MediaCodec.setOutputSurface()` 无缝重绑，不重连 ADB、不重启 `scrcpy-server`；
 - `ScrcpyClient` 拥有 server、video、audio 和 control 通道与读取任务；
-- stop 时取消读取任务并关闭会话通道，通过关闭 shell 通道触发 server 退出。
+- stop 或断开时取消读取任务并关闭会话通道，通过关闭 shell 通道触发 server 退出并停止前台服务。
 
 连接成功后 `MainViewModel` 会在视频 Surface 就绪时自动启动 scrcpy。UI 默认进入隐藏系统栏的
 沉浸式预览；悬浮遥控器可整体拖动，靠近屏幕两侧时吸附并收缩为遥控器图标，从边缘拖出后恢复完整面板。
@@ -283,7 +285,7 @@ Compose 切换普通/全屏布局时可能短时间创建多个 `SurfaceView`；
 `Surface` 实例的销毁通知，并在 Surface 稳定后再启动镜像，避免旧 Surface 的回调停止新会话。
 `ScrcpyClient` 通过会话代次隔离异步任务，已取消或过期任务的失败不能覆盖当前会话状态。
 
-当前没有前台服务，因此进程被系统回收或 Activity 长时间处于后台时不保证会话持续。
+投屏会话由 `MirroringService`（`foregroundServiceType="connectedDevice"`）提供前台保活，切后台或 Activity 重建时音频与控制链路持续运行，回到前台后自动重绑 `Surface` 恢复画面。
 
 ## 8. 安全与兼容性
 
