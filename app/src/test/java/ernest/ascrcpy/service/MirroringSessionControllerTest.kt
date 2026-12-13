@@ -38,6 +38,7 @@ class MirroringSessionControllerTest {
     val assignedSurfaces = mutableListOf<Any?>()
     var startCount = 0
     var stopCount = 0
+    val sessionGate = CompletableDeferred<Unit>()
 
     val controller = MirroringSessionController(
       client = adb,
@@ -51,8 +52,12 @@ class MirroringSessionControllerTest {
       surfaceSetter = { assignedSurfaces.add(it) },
       scrcpyStarter = { _, _, _ ->
         startCount++
+        sessionGate.await()
       },
-      scrcpyStopper = { stopCount++ },
+      scrcpyStopper = {
+        stopCount++
+        sessionGate.complete(Unit)
+      },
     )
 
     val surface1 = Any()

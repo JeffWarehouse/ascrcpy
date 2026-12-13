@@ -118,6 +118,114 @@ class VideoStreamDecoderTest {
         job.join()
     }
 
+    @Test fun rebuildsDecoderAndReplaysConfigWhenSetOutputSurfaceFails(): Unit = runBlocking {
+        val surface1 = FakeSurface()
+        val surface2 = FakeSurface()
+        val firstFrameReceived = CompletableDeferred<Unit>()
+        val allowSecondFrame = CompletableDeferred<Unit>()
+        val frames = listOf(
+            videoSizePacket(1080, 1920),
+            framePacket(ptsAndFlags = 1L shl 62, payload = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x67)),
+            framePacket(ptsAndFlags = 100L, payload = byteArrayOf(0x01, 0x02, 0x03)),
+        )
+        val channel = ScriptedChannel(
+            initial = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(0x68323634).array(),
+            chunks = listOf(
+                frames[0] + frames[1],
+                frames[2],
+            ),
+            gates = listOf(null, allowSecondFrame),
+        )
+        val createdCodecs = mutableListOf<FakeCodecHandle>()
+        val decoder = VideoStreamDecoder(
+            channel = channel,
+            initialSurface = surface1,
+            onVideoSize = { firstFrameReceived.complete(Unit) },
+            codecFactory = { _, _ ->
+                FakeCodecHandle(failOnSetOutputSurface = createdCodecs.isEmpty()).also { createdCodecs.add(it) }
+            },
+        )
+
+        val job = launch { decoder.run() }
+        firstFrameReceived.await()
+        while (createdCodecs.firstOrNull()?.drainedRenders?.isEmpty() != false) {
+            kotlinx.coroutines.delay(5)
+        }
+        assertEquals(1, createdCodecs.size)
+
+        // Detach and reattach: first codec throws on setOutputSurface, so decoder is rebuilt and config replayed.
+        decoder.setSurface(null)
+        decoder.setSurface(surface2)
+        assertEquals(true, createdCodecs[0].released)
+        assertEquals(2, createdCodecs.size)
+        assertEquals(listOf(android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG), createdCodecs[1].queuedFlags)
+
+        // Next video frame renders to the rebuilt codec on surface2.
+        allowSecondFrame.complete(Unit)
+        while (createdCodecs[1].drainedRenders.isEmpty()) {
+            kotlinx.coroutines.delay(5)
+        }
+        assertEquals(listOf(true), createdCodecs[1].drainedRenders)
+
+        job.cancel()
+        job.join()
+    }
+
+    @Test fun rebuildsOnceOnNextPacketAfterCodecFailureWithoutExceptionStorm(): Unit = runBlocking {
+        val surface1 = FakeSurface()
+        val firstFrameReceived = CompletableDeferred<Unit>()
+        val allowSecondFrame = CompletableDeferred<Unit>()
+        val allowThirdFrame = CompletableDeferred<Unit>()
+        val frames = listOf(
+            videoSizePacket(1080, 1920),
+            framePacket(ptsAndFlags = 1L shl 62, payload = byteArrayOf(0x67, 0x42)),
+            framePacket(ptsAndFlags = 100L, payload = byteArrayOf(0x01)),
+            framePacket(ptsAndFlags = 200L, payload = byteArrayOf(0x02)),
+        )
+        val channel = ScriptedChannel(
+            initial = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(0x68323634).array(),
+            chunks = listOf(
+                frames[0] + frames[1],
+                frames[2],
+                frames[3],
+            ),
+            gates = listOf(null, allowSecondFrame, allowThirdFrame),
+        )
+        val createdCodecs = mutableListOf<FakeCodecHandle>()
+        var factoryCalls = 0
+        val decoder = VideoStreamDecoder(
+            channel = channel,
+            initialSurface = surface1,
+            onVideoSize = { firstFrameReceived.complete(Unit) },
+            codecFactory = { _, _ ->
+                factoryCalls++
+                if (factoryCalls == 2) error("Transient codec failure")
+                FakeCodecHandle(failOnDrain = factoryCalls == 1).also { createdCodecs.add(it) }
+            },
+        )
+
+        val job = launch { decoder.run() }
+        firstFrameReceived.await()
+        while (createdCodecs.firstOrNull()?.released != true) {
+            kotlinx.coroutines.delay(5)
+        }
+        // First codec failed on drain and released; needsReconfigure is set.
+        assertEquals(1, factoryCalls)
+
+        // Second frame triggers one fallback rebuild attempt, which fails transiently and clears needsReconfigure.
+        allowSecondFrame.complete(Unit)
+        kotlinx.coroutines.delay(30)
+        assertEquals(2, factoryCalls)
+
+        // Third frame does not trigger another rebuild attempt (no exception storm).
+        allowThirdFrame.complete(Unit)
+        kotlinx.coroutines.delay(30)
+        assertEquals(2, factoryCalls)
+
+        job.cancel()
+        job.join()
+    }
+
     private fun videoSizePacket(width: Int, height: Int): ByteArray =
         ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
             .putInt(Int.MIN_VALUE)
@@ -133,13 +241,17 @@ class VideoStreamDecoderTest {
 
     private class FakeSurface(override var isValid: Boolean = true) : VideoSurfaceTarget
 
-    private class FakeCodecHandle : VideoCodecHandle {
+    private class FakeCodecHandle(
+        private val failOnSetOutputSurface: Boolean = false,
+        private val failOnDrain: Boolean = false,
+    ) : VideoCodecHandle {
         val reboundSurfaces = mutableListOf<VideoSurfaceTarget>()
         val queuedFlags = mutableListOf<Int>()
         val drainedRenders = mutableListOf<Boolean>()
         var released = false
 
         override fun setOutputSurface(surface: VideoSurfaceTarget) {
+            if (failOnSetOutputSurface) error("setOutputSurface unsupported")
             reboundSurfaces.add(surface)
         }
 
@@ -148,6 +260,7 @@ class VideoStreamDecoderTest {
         }
 
         override fun drainOutput(render: Boolean) {
+            if (failOnDrain) error("drain failed")
             drainedRenders.add(render)
         }
 
