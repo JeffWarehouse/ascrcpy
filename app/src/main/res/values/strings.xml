@@ -212,4 +212,9 @@
     <string name="clear_remote_input">Clear target input</string>
     <string name="clear_remote_input_sent">Sent %1$d backspace keys</string>
     <string name="clear_remote_input_failed">Could not clear target input</string>
+    <string name="notification_channel_mirroring_name">Mirroring session</string>
+    <string name="notification_channel_mirroring_description">Keeps the active device mirroring and audio session alive in the background.</string>
+    <string name="notification_mirroring_title">Screen mirroring active</string>
+    <string name="notification_mirroring_text">Connected and running in the background</string>
+    <string name="notification_action_disconnect">Disconnect</string>
 </resources>

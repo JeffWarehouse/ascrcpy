@@ -39,10 +39,18 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
     private var serverJob: Job? = null
     @Volatile private var serverChannel: AdbChannel? = null
     private var controller: ControlMessageWriter? = null
+    @Volatile private var currentSurface: Surface? = null
+    @Volatile private var videoDecoder: VideoStreamDecoder? = null
     @Volatile private var sessionGeneration = 0L
 
-    suspend fun start(server: InputStream, surface: Surface, config: ScrcpyConfig = ScrcpyConfig()) {
+    fun setSurface(surface: Surface?) {
+        currentSurface = surface
+        videoDecoder?.setSurface(surface?.let(::AndroidVideoSurfaceTarget))
+    }
+
+    suspend fun start(server: InputStream, surface: Surface?, config: ScrcpyConfig = ScrcpyConfig()) {
         stop()
+        currentSurface = surface
         val generation = ++sessionGeneration
         try {
             mutableState.value = ScrcpyState.InstallingServer
@@ -88,15 +96,27 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             controlChannel = openWithRetry("localabstract:$socketName")
             controller = ControlMessageWriter(checkNotNull(controlChannel))
             videoJob = scope!!.launch {
-                runCatching {
-                    VideoStreamDecoder(checkNotNull(videoChannel), surface) { videoSize ->
+                val decoder = VideoStreamDecoder(
+                    checkNotNull(videoChannel),
+                    currentSurface?.let(::AndroidVideoSurfaceTarget),
+                    onVideoSize = { videoSize ->
                         if (generation == sessionGeneration) {
                             mutableState.value = ScrcpyState.Streaming(videoSize)
                         }
-                    }.run()
-                }.onFailure {
-                    if (generation == sessionGeneration && it !is kotlinx.coroutines.CancellationException) {
-                        mutableState.value = ScrcpyState.Failed(it)
+                    },
+                )
+                videoDecoder = decoder
+                try {
+                    runCatching {
+                        decoder.run()
+                    }.onFailure {
+                        if (generation == sessionGeneration && it !is kotlinx.coroutines.CancellationException) {
+                            mutableState.value = ScrcpyState.Failed(it)
+                        }
+                    }
+                } finally {
+                    if (videoDecoder === decoder) {
+                        videoDecoder = null
                     }
                 }
             }
@@ -170,6 +190,7 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
     private fun stopChannels() {
         videoJob?.cancel()
         videoJob = null
+        videoDecoder = null
         audioJob?.cancel()
         audioJob = null
         serverJob?.cancel()

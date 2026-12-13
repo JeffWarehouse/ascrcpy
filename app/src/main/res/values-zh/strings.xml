@@ -212,4 +212,9 @@
     <string name="clear_remote_input">清空对方输入框</string>
     <string name="clear_remote_input_sent">已发送 %1$d 次删除</string>
     <string name="clear_remote_input_failed">无法清空对方输入框</string>
+    <string name="notification_channel_mirroring_name">投屏会话保活</string>
+    <string name="notification_channel_mirroring_description">在后台保持设备投屏与音频转发连接不断开。</string>
+    <string name="notification_mirroring_title">正在投屏</string>
+    <string name="notification_mirroring_text">已连接并在后台保持运行</string>
+    <string name="notification_action_disconnect">断开</string>
 </resources>
