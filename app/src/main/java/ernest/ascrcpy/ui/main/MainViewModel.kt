@@ -2,6 +2,7 @@ package ernest.ascrcpy.ui.main
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.view.MotionEvent
@@ -39,6 +40,29 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class ConnectionMethod { TCP, TAILCAT, TAILCAT_WIRELESS, WIRELESS_CODE, WIRELESS_QR, USB }
+
+enum class OrientationMode(internal val preferenceValue: String) {
+  FOLLOW_SYSTEM("follow_system"),
+  LOCK_PORTRAIT("lock_portrait"),
+  LOCK_LANDSCAPE("lock_landscape"),
+}
+
+private const val ORIENTATION_MODE_KEY = "orientation_mode_v1"
+private const val ALLOW_IN_APP_ROTATION_KEY = "allow_in_app_rotation_v1"
+
+internal fun loadInitialSettings(preferences: SharedPreferences, streamSettings: StreamSettings): MainUiState {
+  val savedMode = preferences.getString(ORIENTATION_MODE_KEY, null)
+  return MainUiState(
+    orientationMode = OrientationMode.entries.firstOrNull { it.preferenceValue == savedMode }
+      ?: OrientationMode.FOLLOW_SYSTEM,
+    allowInAppRotation = preferences.getBoolean(ALLOW_IN_APP_ROTATION_KEY, false),
+    streamSettings = streamSettings,
+  )
+}
+
+internal fun SharedPreferences.saveOrientationMode(mode: OrientationMode) {
+  edit().putString(ORIENTATION_MODE_KEY, mode.preferenceValue).apply()
+}
 
 data class SavedWirelessDevice(
   val guid: String,
@@ -78,6 +102,7 @@ data class MainUiState(
   val allowInAppRotation: Boolean = false,
   val scrcpyState: ScrcpyState = ScrcpyState.Idle,
   val streamSettings: StreamSettings = StreamSettings(),
+  val orientationMode: OrientationMode = OrientationMode.FOLLOW_SYSTEM,
 ) {
   val connected: Boolean get() = connectionState is AdbConnectionState.Connected
 }
@@ -89,7 +114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ?.split('\n')?.filter(String::isNotBlank)?.distinct().orEmpty()
   private val savedWirelessDevices = loadSavedWirelessDevices()
   private val connectionHistory = loadConnectionHistory()
-  private val savedAllowInAppRotation = preferences.getBoolean(ALLOW_IN_APP_ROTATION_KEY, false)
+  private val initialSettings = loadInitialSettings(preferences, streamSettingsStore.load())
   private val client: AdbClient = DefaultAdbClient.factory(application).create()
   internal val deviceClient: AdbClient get() = client
   private val scrcpy = ScrcpyClient(client)
@@ -100,13 +125,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private var savedDiscovery: WirelessAdbDiscovery? = null
   private var qrJob: Job? = null
   private var savedReconnectJob: Job? = null
-  private val form = MutableStateFlow(MainUiState(
+  private val form = MutableStateFlow(initialSettings.copy(
     host = savedHosts.firstOrNull() ?: "192.168.68.59",
     hostHistory = savedHosts,
     connectionHistory = connectionHistory,
     savedWirelessDevices = savedWirelessDevices,
-    allowInAppRotation = savedAllowInAppRotation,
-    streamSettings = streamSettingsStore.load(),
   ))
   private var surface: Surface? = null
   private var mirrorJob: Job? = null
@@ -128,8 +151,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       displayPower = displayPower,
       console = sessionMessage?.let { string(it.resourceId, *it.arguments.toTypedArray()) } ?: current.console,
     )
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000),
-    MainUiState(streamSettings = form.value.streamSettings))
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialSettings)
 
   fun setHost(value: String) = form.update { copy(host = value.trim()) }
 
@@ -153,6 +175,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   fun setAllowInAppRotation(enabled: Boolean) {
     preferences.edit().putBoolean(ALLOW_IN_APP_ROTATION_KEY, enabled).apply()
     form.update { copy(allowInAppRotation = enabled) }
+  }
+
+  fun setOrientationMode(mode: OrientationMode) {
+    preferences.saveOrientationMode(mode)
+    form.update { copy(orientationMode = mode) }
   }
 
   fun setStreamQuality(quality: StreamQuality) {
@@ -868,7 +895,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     const val MAX_SAVED_WIRELESS_DEVICES = 20
     const val HOST_HISTORY_KEY = "hosts"
     const val CONNECTION_HISTORY_KEY = "connection_history_v1"
-    const val ALLOW_IN_APP_ROTATION_KEY = "allow_in_app_rotation_v1"
     const val MAX_HOST_HISTORY = 20
     const val MAX_CONNECTION_HISTORY_PER_METHOD = 10
     val HISTORY_METHODS = setOf(ConnectionMethod.TCP, ConnectionMethod.TAILCAT,

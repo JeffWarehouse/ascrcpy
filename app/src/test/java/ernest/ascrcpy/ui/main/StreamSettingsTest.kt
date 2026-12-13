@@ -72,7 +72,7 @@ class StreamSettingsTest {
     assertEquals(StreamSettings(StreamQuality.CLEAR, audioEnabled = false), StreamSettingsStore(preferences).load())
   }
 
-  private class TestPreferences : SharedPreferences {
+  internal class TestPreferences : SharedPreferences {
     private val values = mutableMapOf<String, Any?>()
 
     override fun getString(key: String, defValue: String?): String? = values[key] as String? ?: defValue

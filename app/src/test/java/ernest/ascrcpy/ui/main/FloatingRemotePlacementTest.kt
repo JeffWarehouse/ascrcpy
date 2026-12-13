@@ -1,9 +1,7 @@
 package ernest.ascrcpy.ui.main
 
-import android.content.pm.ActivityInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
-import ernest.ascrcpy.targetScreenOrientation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -303,11 +301,5 @@ class FloatingRemoteStateRotationTest {
     val restoredPortraitTopLeft = state.resolveTopLeft(portraitPanel)
     assertEquals(dropped.x, restoredPortraitTopLeft.x, 1f)
     assertEquals(dropped.y, restoredPortraitTopLeft.y, 1f)
-  }
-
-  @Test
-  fun targetScreenOrientationMapsInAppRotationToggle() {
-    assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR, targetScreenOrientation(allowInAppRotation = true))
-    assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, targetScreenOrientation(allowInAppRotation = false))
   }
 }

@@ -36,6 +36,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -153,6 +155,7 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     viewModel::reconnectSavedWirelessDevice, viewModel::selectSavedWirelessDevice, viewModel.deviceClient,
     viewModel::selectConnectionHistory, viewModel::deleteConnectionHistory, viewModel::toggleDisplayPower,
     viewModel::setAllowInAppRotation,
+    onOrientationModeChange = viewModel::setOrientationMode,
     onStreamQualityChange = viewModel::setStreamQuality,
     onStreamAudioChange = viewModel::setStreamAudioEnabled,
     onSendText = viewModel::sendText,
@@ -207,6 +210,7 @@ internal fun MainScreen(
   onPasteClipboard: (String) -> Unit = {},
   onClearRemoteInput: () -> Unit = {},
   onSwitchDevice: (String) -> Unit = {},
+  onOrientationModeChange: (OrientationMode) -> Unit = {},
 ) {
   var fullscreen by remember(state.connected) { mutableStateOf(state.connected) }
   var deviceEntry by rememberSaveable { mutableStateOf(DeviceEntry.Closed) }
@@ -246,6 +250,7 @@ internal fun MainScreen(
       onSelectConnectionHistory, onDeleteConnectionHistory,
       onOpenDevice = { entry -> fullscreen = false; deviceEntry = entry },
       onAllowInAppRotationChange = onAllowInAppRotationChange,
+      onOrientationModeChange = onOrientationModeChange,
       onStreamQualityChange = onStreamQualityChange,
       onStreamAudioChange = onStreamAudioChange,
       previewControls = {
@@ -336,6 +341,7 @@ private fun NormalScreen(
   onDeleteConnectionHistory: (String) -> Unit,
   onOpenDevice: (DeviceEntry) -> Unit,
   onAllowInAppRotationChange: (Boolean) -> Unit,
+  onOrientationModeChange: (OrientationMode) -> Unit,
   onStreamQualityChange: (StreamQuality) -> Unit,
   onStreamAudioChange: (Boolean) -> Unit,
   previewControls: @Composable () -> Unit,
@@ -366,12 +372,14 @@ private fun NormalScreen(
           contentColor = MaterialTheme.colorScheme.onSurface,
         ),
       ) {
+        val canChangeAutoRotation = state.orientationMode == OrientationMode.FOLLOW_SYSTEM
         Row(
           modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .toggleable(
               value = state.allowInAppRotation,
+              enabled = canChangeAutoRotation,
               role = Role.Switch,
               onValueChange = onAllowInAppRotationChange,
             )
@@ -382,7 +390,10 @@ private fun NormalScreen(
           Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(R.string.in_app_rotation_title), style = MaterialTheme.typography.titleMedium)
             Text(
-              stringResource(R.string.in_app_rotation_description),
+              stringResource(
+                if (canChangeAutoRotation) R.string.in_app_rotation_description
+                else R.string.in_app_rotation_locked_description,
+              ),
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -390,7 +401,37 @@ private fun NormalScreen(
           Switch(
             checked = state.allowInAppRotation,
             onCheckedChange = null,
+            enabled = canChangeAutoRotation,
           )
+        }
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(stringResource(R.string.orientation_mode_title), style = MaterialTheme.typography.titleMedium)
+          FlowRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+          ) {
+            OrientationMode.entries.forEach { mode ->
+              val selected = state.orientationMode == mode
+              Row(
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .selectable(selected, role = Role.RadioButton, onClick = { onOrientationModeChange(mode) }),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                RadioButton(selected = selected, onClick = null)
+                Text(
+                  stringResource(when (mode) {
+                    OrientationMode.FOLLOW_SYSTEM -> R.string.orientation_follow_system
+                    OrientationMode.LOCK_PORTRAIT -> R.string.orientation_lock_portrait
+                    OrientationMode.LOCK_LANDSCAPE -> R.string.orientation_lock_landscape
+                  }),
+                  style = MaterialTheme.typography.bodyLarge,
+                )
+              }
+            }
+          }
         }
       }
       Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainer)) {

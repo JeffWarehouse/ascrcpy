@@ -186,6 +186,11 @@
     <string name="display_power_failed">Could not change display power</string>
     <string name="in_app_rotation_title">In-app auto-rotation</string>
     <string name="in_app_rotation_description">Allow AScrcpy to rotate with the sensor even when system rotation lock is on. Does not affect other apps.</string>
+    <string name="in_app_rotation_locked_description">Auto-rotation is paused while orientation is locked. Select “Follow system” to restore this setting.</string>
+    <string name="orientation_mode_title">Controller orientation</string>
+    <string name="orientation_follow_system">Follow system</string>
+    <string name="orientation_lock_portrait">Lock portrait</string>
+    <string name="orientation_lock_landscape">Lock landscape</string>
     <string name="stream_settings_title">Mirroring settings</string>
     <string name="stream_settings_next_session">Changes apply the next time you start mirroring.</string>
     <string name="stream_quality_smooth">Smooth</string>

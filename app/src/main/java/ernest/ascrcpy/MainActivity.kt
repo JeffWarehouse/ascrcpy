@@ -16,10 +16,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import ernest.ascrcpy.theme.AScrcpyTheme
 import ernest.ascrcpy.ui.main.MainScreen
 import ernest.ascrcpy.ui.main.MainViewModel
+import ernest.ascrcpy.ui.main.OrientationMode
 
-internal fun targetScreenOrientation(allowInAppRotation: Boolean): Int =
-  if (allowInAppRotation) ActivityInfo.SCREEN_ORIENTATION_SENSOR
-  else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+internal fun targetScreenOrientation(orientationMode: OrientationMode, allowInAppRotation: Boolean): Int =
+  when (orientationMode) {
+    OrientationMode.FOLLOW_SYSTEM -> if (allowInAppRotation) ActivityInfo.SCREEN_ORIENTATION_SENSOR
+      else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    OrientationMode.LOCK_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    OrientationMode.LOCK_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+  }
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,8 +35,8 @@ class MainActivity : ComponentActivity() {
       AScrcpyTheme {
         val mainViewModel: MainViewModel = viewModel()
         val uiState by mainViewModel.uiState.collectAsStateWithLifecycle()
-        LaunchedEffect(uiState.allowInAppRotation) {
-          val target = targetScreenOrientation(uiState.allowInAppRotation)
+        LaunchedEffect(uiState.orientationMode, uiState.allowInAppRotation) {
+          val target = targetScreenOrientation(uiState.orientationMode, uiState.allowInAppRotation)
           if (requestedOrientation != target) {
             requestedOrientation = target
           }
