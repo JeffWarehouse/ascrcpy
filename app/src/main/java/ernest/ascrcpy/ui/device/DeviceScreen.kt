@@ -69,14 +69,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun initialDeviceTab(initialTab: Int): Int = if (initialTab in 0..2) initialTab else 0
+
 @Composable
-fun DeviceScreen(client: AdbClient, onBack: () -> Unit, onDisconnect: () -> Unit) {
+fun DeviceScreen(
+    client: AdbClient,
+    onBack: () -> Unit,
+    onDisconnect: () -> Unit,
+    initialTab: Int = 0,
+) {
     val connection by client.state.collectAsState()
     val context = LocalContext.current
     val isConnected = connection is AdbConnectionState.Connected
     val scope = rememberCoroutineScope()
     val manager = remember(client, context) { DeviceManager(context.applicationContext, client) }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(initialDeviceTab(initialTab)) }
     var command by rememberSaveable { mutableStateOf("getprop ro.product.model") }
     var commandOutput by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }

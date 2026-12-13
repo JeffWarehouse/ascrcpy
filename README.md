@@ -83,7 +83,8 @@ Android TV that has no keyboard and no app store.
   while Unicode can be pasted through the target clipboard. The clear action sends 40 backspaces
   to the focused field.
 - Open Device management from the connected home screen to run shell commands, view installed apps,
-  and browse remote files. Files and folders can be downloaded to a selected local directory;
+  and browse remote files. Tap **Transfer files** on the same screen to open the Files tab directly.
+  Files and folders can be downloaded to a selected local directory;
   remote deletion requires confirmation.
 - The app list can clear an app's data or uninstall it for the current device user after confirmation.
 - The app list shows package names and supports disabling or enabling apps for the current device user.

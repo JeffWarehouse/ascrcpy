@@ -150,6 +150,8 @@
     <string name="remote_storage">远程存储空间</string>
     <string name="file_count">共 %1$d 项</string>
     <string name="device_management">设备管理</string>
+    <string name="file_transfer">传文件</string>
+    <string name="file_transfer_description">打开文件页，浏览并下载已连接设备上的文件</string>
     <string name="toggle_fullscreen">切换镜像全屏</string>
     <string name="file_summary">%1$s · %2$s · %3$s</string>
     <string name="method_tailcat_wireless">Tailcat 无线配对</string>
