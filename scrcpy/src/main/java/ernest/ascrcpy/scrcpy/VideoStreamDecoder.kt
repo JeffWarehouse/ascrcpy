@@ -28,23 +28,27 @@ internal class VideoStreamDecoder(
     private var decoder: VideoCodecHandle? = null
     private var size: VideoSize? = null
     private var pendingConfigPacket: ByteArray? = null
+    private var needsReconfigure = false
 
     fun setSurface(surface: VideoSurfaceTarget?) {
         val validSurface = surface?.takeIf { it.isValid }
         synchronized(codecLock) {
             currentSurface = validSurface
+            if (validSurface == null) return
             val codec = decoder
+            val configuredSize = size
             if (codec != null) {
-                if (validSurface != null) {
-                    runCatching { codec.setOutputSurface(validSurface) }
-                        .onFailure { releaseDecoderLocked() }
+                val rebound = runCatching { codec.setOutputSurface(validSurface) }.isSuccess
+                if (!rebound) {
+                    releaseDecoderLocked()
+                    if (configuredSize != null) {
+                        rebuildDecoderLocked(configuredSize, validSurface)
+                    } else {
+                        needsReconfigure = true
+                    }
                 }
-            } else {
-                val configuredSize = size
-                if (configuredSize != null && validSurface != null) {
-                    configureLocked(configuredSize, validSurface)
-                    pendingConfigPacket?.let { queueLocked(it, FLAG_CONFIG) }
-                }
+            } else if (configuredSize != null) {
+                rebuildDecoderLocked(configuredSize, validSurface)
             }
         }
     }
@@ -82,11 +86,28 @@ internal class VideoStreamDecoder(
             size = newSize
             val surface = currentSurface
             if (surface != null && surface.isValid) {
-                configureLocked(newSize, surface)
+                rebuildDecoderLocked(newSize, surface, replayConfig = false)
             } else {
                 releaseDecoderLocked()
             }
         }
+    }
+
+    private fun rebuildDecoderLocked(
+        size: VideoSize,
+        surface: VideoSurfaceTarget,
+        replayConfig: Boolean = true,
+    ): Boolean = runCatching {
+        configureLocked(size, surface)
+        if (replayConfig) {
+            pendingConfigPacket?.let { queueLocked(it, FLAG_CONFIG) }
+        }
+        needsReconfigure = false
+        true
+    }.getOrElse {
+        releaseDecoderLocked()
+        needsReconfigure = true
+        false
     }
 
     private fun configureLocked(newSize: VideoSize, surface: VideoSurfaceTarget) {
@@ -100,8 +121,29 @@ internal class VideoStreamDecoder(
             if (config) {
                 pendingConfigPacket = packet.copyOf()
             }
+            if (decoder == null && needsReconfigure) {
+                val configuredSize = size
+                val surface = currentSurface?.takeIf { it.isValid }
+                if (configuredSize != null && surface != null) {
+                    // Clear before attempting so a failing codec never triggers a per-packet exception storm.
+                    needsReconfigure = false
+                    runCatching {
+                        configureLocked(configuredSize, surface)
+                        if (!config) {
+                            pendingConfigPacket?.let { queueLocked(it, FLAG_CONFIG) }
+                        }
+                    }.onFailure {
+                        releaseDecoderLocked()
+                    }
+                }
+            }
             if (decoder == null) return
-            queueLocked(packet, ptsAndFlags)
+            runCatching {
+                queueLocked(packet, ptsAndFlags)
+            }.onFailure {
+                releaseDecoderLocked()
+                needsReconfigure = true
+            }
         }
     }
 
@@ -116,7 +158,12 @@ internal class VideoStreamDecoder(
         synchronized(codecLock) {
             val codec = decoder ?: return
             val render = currentSurface?.isValid == true
-            codec.drainOutput(render)
+            runCatching {
+                codec.drainOutput(render)
+            }.onFailure {
+                releaseDecoderLocked()
+                needsReconfigure = true
+            }
         }
     }
 

@@ -174,11 +174,11 @@ internal class MirroringSessionController(
       }.onFailure { error ->
         if (error !is CancellationException) {
           mutableConsoleEvents.tryEmit(SessionConsoleEvent.Failure(error.stackTraceToString()))
-        }
-        val state = scrcpy.state.value
-        if (state is ScrcpyState.Idle || state is ScrcpyState.Failed) {
-          mutableMirroringActive.value = false
-          serviceHost.stopForegroundMirroring()
+          val state = scrcpy.state.value
+          if (state is ScrcpyState.Idle || state is ScrcpyState.Failed) {
+            mutableMirroringActive.value = false
+            serviceHost.stopForegroundMirroring()
+          }
         }
       }
       mutableStartingMirroring.value = false
