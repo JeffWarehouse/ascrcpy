@@ -275,6 +275,10 @@ Idle → InstallingServer → StartingServer → ConnectingStreams → Streaming
 视频可延伸到屏幕裁切区，但全屏悬浮控件始终受 safe-drawing insets 约束。普通主界面的遥控器仅在预览容器内拖动和缩放，避免覆盖连接操作与日志。
 
 控制端旋转和窗口尺寸变化由 `MainActivity` 原地处理，不能仅因配置变化重建 Activity 并关闭连接。
+`MainViewModel` 从 SharedPreferences 分别恢复屏幕方向和 App 内自动旋转开关。方向缺失或未知时
+默认跟随系统，此时开关关闭请求 `UNSPECIFIED`，开启请求 `SENSOR`。锁竖屏和锁横屏分别请求
+`PORTRAIT` 和 `LANDSCAPE`，禁用开关并保留原值。方向只作用于控制端，与视频尺寸无关。
+
 Compose 切换普通/全屏布局时可能短时间创建多个 `SurfaceView`；`MainViewModel` 只接受当前
 `Surface` 实例的销毁通知，并在 Surface 稳定后再启动镜像，避免旧 Surface 的回调停止新会话。
 `ScrcpyClient` 通过会话代次隔离异步任务，已取消或过期任务的失败不能覆盖当前会话状态。

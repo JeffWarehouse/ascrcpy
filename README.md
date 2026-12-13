@@ -74,6 +74,7 @@ Android TV that has no keyboard and no app store.
 - The main screen's Mirroring settings save a Smooth, Clear, Data saver, or Original video preset and an audio forwarding toggle. Changes apply when you next start mirroring, including automatic start after connecting. Clear with audio on is the default. Original requests the device resolution at 16 Mbps and up to 60 fps, subject to encoder limits.
 - Single- and multi-pointer touch forwarding with pressure and correct coordinate mapping.
 - Automatic immersive preview after connecting, cutout- and notch-aware.
+- Under **Controller orientation**, choose **Follow system** (default), **Lock portrait**, or **Lock landscape**. A lock pauses in-app auto-rotation and keeps its saved setting. These choices affect only the controller. Android 16 may ignore orientation locks on large screens.
 - Draggable floating remote that snaps to an edge; drag it away from the edge and it opens into a
   full panel. One layout, scaled to fit whatever space is available, so it stays usable in landscape.
   On the main screen, the remote stays inside the video preview without covering connection actions.
