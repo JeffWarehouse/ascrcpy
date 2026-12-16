@@ -219,4 +219,7 @@
     <string name="notification_action_disconnect">断开</string>
     <string name="udp_gateway_title">UDP 视频网关（实验）</string>
     <string name="udp_gateway_hint">仅传视频，请先在连接主机启动网关（UDP 41690）。触控仍走 ADB。</string>
+    <string name="video_stats_tcp">TCP · %1$d FPS · %2$d×%3$d</string>
+    <string name="video_stats_udp">UDP · %1$d FPS · %2$d×%3$d · 丢包 %4$s · RESET %5$d</string>
+    <string name="video_stats_pending">—</string>
 </resources>

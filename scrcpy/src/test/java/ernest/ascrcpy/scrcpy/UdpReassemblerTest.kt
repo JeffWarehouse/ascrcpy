@@ -1,7 +1,12 @@
 package ernest.ascrcpy.scrcpy
 
 import com.backblaze.erasure.ReedSolomon
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.nio.ByteBuffer
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.security.MessageDigest
 import org.junit.Assert.*
 import org.junit.Test
@@ -35,6 +40,73 @@ class UdpReassemblerTest {
             }
         }
         return result
+    }
+
+    @Test fun resumeDrainsQueuedKeyAndRequiresFreshKeyAfterOneReset() = runBlocking {
+        val loopback = InetAddress.getLoopbackAddress()
+        DatagramSocket(0, loopback).use { socket ->
+            DatagramSocket(0, loopback).use { sender ->
+                socket.connect(loopback, sender.localPort)
+                fun send(number: Int, key: Boolean) {
+                    packets(number, key).forEach {
+                        sender.send(DatagramPacket(it, it.size, loopback, socket.localPort))
+                    }
+                }
+                val meter = VideoMeter(true)
+                var resets = 0
+                val source = UdpVideoSource(UdpSession(socket, token, "test"), meter) {
+                    resets++
+                    send(3, false)
+                    send(4, true)
+                }
+                withTimeout(3000) {
+                    send(1, true)
+                    assertEquals(1, (source.next() as VideoEvent.Frame).unit.number)
+                    source.setVisible(false, true)
+                    send(2, true)
+                    source.setVisible(true, false)
+                    assertFalse(source.live)
+                    assertTrue(source.surfaceChanged(true))
+                    source.setVisible(true, true)
+                    assertSame(VideoEvent.DiscardDecoder, source.next())
+                    assertEquals(4, (source.next() as VideoEvent.Frame).unit.number)
+                    assertEquals(1, resets)
+                    assertEquals(1, meter.resets)
+                    assertEquals(20, socket.soTimeout)
+                    assertFalse(source.surfaceChanged(true))
+                }
+            }
+        }
+    }
+
+    @Test fun surfaceBeforeStartWaitsAndOrdinaryRebindDoesNotReset() = runBlocking {
+        DatagramSocket().use { socket ->
+            val source = UdpVideoSource(UdpSession(socket, token, "test"), VideoMeter(true)) {
+                fail("unexpected reset")
+            }
+            source.setVisible(true, true)
+            assertFalse(source.surfaceChanged(false))
+            assertFalse(source.surfaceChanged(true))
+            source.setVisible(false, false)
+            assertTrue(source.surfaceChanged(true))
+            assertFalse(source.live)
+            source.setVisible(true, true)
+            assertSame(VideoEvent.DiscardDecoder, source.next())
+        }
+    }
+
+    @Test fun statsUseElapsedTimeAndExpireWhenIdle() {
+        val meter = VideoMeter(false, 100)
+        meter.rendered(45)
+        meter.sample(1600)
+        assertEquals(VideoStats(30, null, null), meter.stats.value)
+        meter.sample(2600)
+        assertEquals(0, meter.stats.value.fps)
+        val udp = VideoMeter(true, 0)
+        udp.lossBps = 125
+        udp.resets = 2
+        udp.sample(1000)
+        assertEquals(VideoStats(0, 125, 2), udp.stats.value)
     }
 
     private fun feed(list: List<ByteArray>, now: Long = 1) {

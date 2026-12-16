@@ -62,7 +62,8 @@ class UdpVideoSourceTest {
             client.connect(InetAddress.getByName("127.0.0.1"), gateway.localPort)
             var now = 1000L
             UdpSession(client, token, key).use { session ->
-                val source = UdpVideoSource(session, clockMs = { now }) {}
+                val meter = VideoMeter(true, now)
+                val source = UdpVideoSource(session, meter, clockMs = { now }) {}
 
                 // Window 1: idle for 1s (span == 0) -> must report 0, NOT 10000.
                 now = 2000L
@@ -71,6 +72,8 @@ class UdpVideoSourceTest {
                 sendAll(gateway, client.localPort, listOf(p0[0], p0[2]))
                 val event0 = source.next() as VideoEvent.Frame
                 assertEquals(0, event0.unit.number)
+                meter.sample(now)
+                assertEquals(0, meter.stats.value.lossBps)
 
                 // Window 2: advance 1s -> reports 3333, base advances to 3, then frame 1 arrives with seq 3,4.
                 now = 3000L
@@ -78,6 +81,8 @@ class UdpVideoSourceTest {
                 sendAll(gateway, client.localPort, listOf(p1[0], p1[1]))
                 val event1 = source.next() as VideoEvent.Frame
                 assertEquals(1, event1.unit.number)
+                meter.sample(now)
+                assertEquals(3333, meter.stats.value.lossBps)
 
                 // Window 3: advance 1s -> reports 0 for frame 1 (span=2, received=2).
                 now = 4000L
@@ -85,6 +90,8 @@ class UdpVideoSourceTest {
                 sendAll(gateway, client.localPort, listOf(p2[0], p2[1]))
                 val event2 = source.next() as VideoEvent.Frame
                 assertEquals(2, event2.unit.number)
+                meter.sample(now)
+                assertEquals(0, meter.stats.value.lossBps)
 
                 val reports = receiveReports(gateway, 3)
                 assertEquals("REPORT $key 0", reports[0])

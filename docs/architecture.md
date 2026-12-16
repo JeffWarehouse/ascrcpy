@@ -267,7 +267,9 @@ Idle → InstallingServer → StartingServer → ConnectingStreams → Streaming
 - Activity/Compose 提供和销毁 `Surface`；
 - `MirroringSessionController` 拥有 `AdbClient`、`ScrcpyClient`、`TailcatForwarder` 及会话状态，不在 `MainViewModel.onCleared()` 中销毁；
 - `MirroringService` 以 `connectedDevice` 前台服务类型运行保活通知（含「断开」操作按钮），避免切后台被系统回收；
-- `Surface` 销毁时仅解绑输出（解码器继续消费帧但不渲染），`Surface` 重建后通过 `MediaCodec.setOutputSurface()` 无缝重绑，不重连 ADB、不重启 `scrcpy-server`；
+- `ScrcpyState.Streaming.stats` 按会话提供 StateFlow。每秒按实际间隔统计提交渲染的输出缓冲数，UDP 复用 REPORT 丢包估算并累计成功写出的 RESET；
+- UDP 在非配置变更的 onStop 通过 `ScrcpyClient.setVideoVisible(false)` 暂停组帧和解码，继续收包与 REPORT。onStart 且 Surface 有效后，视频线程释放旧解码器、限时清空 socket、清理重组窗口并立即请求带配置的 IDR。仅 onPause 不触发；
+- TCP 和未切后台的普通 Surface 切换保持原行为。`Surface` 销毁时仅解绑输出（解码器继续消费帧但不渲染），`Surface` 重建后通过 `MediaCodec.setOutputSurface()` 无缝重绑，不重连 ADB、不重启 `scrcpy-server`；
 - `ScrcpyClient` 拥有 server、video、audio 和 control 通道与读取任务；
 - stop 或断开时取消读取任务并关闭会话通道，通过关闭 shell 通道触发 server 退出并停止前台服务。
 
@@ -332,5 +334,5 @@ Compose 切换普通/全屏布局时可能短时间创建多个 `SurfaceView`；
 
 1. 手机启动原版 server，关闭音频，开启 dummy byte。UdpGatewayProbe 发送 PROBE、HELLO（scid 和随机会话标识）。网关本机 adb connect 后建立 localabstract 转发，读取 dummy 才回 READY。手机打开控制逻辑流，沿用 ControlMessageWriter。
 2. 网关解析 h264 会话、配置和编码包，向首个已绑定端点发送 ASV1 分片。UdpVideoSource 核对来源、会话和长度，UdpReassembler 按帧号及块号去重、纠错、重排。每秒上报估算的原始丢包率。报文格式与限制见网关说明。
-3. TcpVideoSource 和 UdpVideoSource 实现 VideoSource。VideoStreamDecoder 复用 Surface 和 MediaCodec。UDP 只有在配置及 IDR 入队、执行 drain 后才上报尺寸进入 Streaming。该状态不证明屏幕已实际呈现。普通帧缺失、解码器丢参考或首帧超时后，丢弃依赖帧，每 900 ms 最多一次发 RESET_VIDEO，完整 IDR 可跳过旧缺口。
-4. 停止时关闭 UDP、控制与 shell。6 秒无有效包或 15 秒无完整帧时失败，网关通过视频 EOF 或超时释放专属 forward 并退出。被控端重启后需重新启动网关并重新投屏。
+3. TcpVideoSource 和 UdpVideoSource 实现 VideoSource。VideoStreamDecoder 复用 Surface 和 MediaCodec。UDP 首次在配置及 IDR 入队、执行 drain 后进入 Streaming。已同步后收到新尺寸 IDR 的首片就更新 Streaming.videoSize，统计条与触控共用该尺寸。该状态不证明屏幕已实际呈现。普通帧缺失、解码器丢参考或首帧超时后，丢弃依赖帧，按 900、1800、3600 ms 退避重试 RESET_VIDEO，恢复同步后重置退避，完整 IDR 可跳过旧缺口。
+4. 停止时关闭 UDP、控制与 shell。6 秒无有效包或前台 15 秒无完整帧时失败，网关通过视频 EOF 或超时释放专属 forward 并退出。被控端重启后需重新启动网关并重新投屏。

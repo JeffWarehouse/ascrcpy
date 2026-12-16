@@ -12,6 +12,34 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class VideoStreamDecoderTest {
+    @Test fun udpInputRetryCountsBothDrainsInFps(): Unit = runBlocking {
+        val output = FakeCodecHandle()
+        val meter = VideoMeter(true, 0)
+        var attempts = 0
+        val codec = object : VideoCodecHandle by output {
+            override fun queueInput(packet: ByteArray, presentationTimeUs: Long, flags: Int, timeoutUs: Long) {
+                if (flags == 0 && attempts++ == 0) throw InputUnavailable()
+                output.queueInput(packet, presentationTimeUs, flags, timeoutUs)
+            }
+        }
+        var sent = false
+        val source = object : VideoSource {
+            override suspend fun next(): VideoEvent {
+                if (sent) error("end")
+                sent = true
+                return VideoEvent.Frame(AccessUnit(0, VideoSize(640, 360), 1, byteArrayOf(1), byteArrayOf(2)))
+            }
+            override fun lostReference() = error("unexpected reset")
+        }
+        val decoder = VideoStreamDecoder(source, FakeSurface(), {}) { _, _ -> codec }
+        decoder.meter = meter
+        assertEquals("end", runCatching { decoder.run() }.exceptionOrNull()?.message)
+        assertEquals(2, attempts)
+        assertEquals(listOf(2, 0), output.queuedFlags)
+        meter.sample(1000)
+        assertEquals(2, meter.stats.value.fps)
+    }
+
     @Test fun udpReportsStreamingOnlyAfterConfigAndKeyAreQueued(): Unit = runBlocking {
         val size = VideoSize(2048, 930)
         val codec = FakeCodecHandle()
@@ -313,9 +341,10 @@ class VideoStreamDecoderTest {
             queuedFlags.add(flags)
         }
 
-        override fun drainOutput(render: Boolean) {
+        override fun drainOutput(render: Boolean): Int {
             if (failOnDrain) error("drain failed")
             drainedRenders.add(render)
+            return 1
         }
 
         override fun release() {

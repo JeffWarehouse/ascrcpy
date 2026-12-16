@@ -4,6 +4,7 @@ import ernest.ascrcpy.adb.AdbChannel
 import java.nio.ByteBuffer
 
 internal sealed interface VideoEvent {
+    data object DiscardDecoder : VideoEvent
     data class Size(val value: VideoSize) : VideoEvent
     data class Packet(val bytes: ByteArray, val flags: Long) : VideoEvent
     data class Frame(val unit: AccessUnit) : VideoEvent
