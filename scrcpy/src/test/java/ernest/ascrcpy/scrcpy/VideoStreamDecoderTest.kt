@@ -35,6 +35,37 @@ class VideoStreamDecoderTest {
         assertEquals(ScrcpyState.Streaming(size), state)
     }
 
+    @Test fun udpUpdatesVideoSizeBeforeDrainingRotatedIdrAndRejectsMismatchedPFrame(): Unit = runBlocking {
+        val landscape = VideoSize(2048, 930)
+        val portrait = VideoSize(930, 2048)
+        val codecs = mutableListOf<FakeCodecHandle>()
+        val observedSizes = mutableListOf<Pair<VideoSize, Int>>()
+        var lostRefCount = 0
+        var step = 0
+        val source = object : VideoSource {
+            override suspend fun next(): VideoEvent = when (step++) {
+                0 -> VideoEvent.Frame(AccessUnit(0, landscape, 10, byteArrayOf(1), byteArrayOf(2)))
+                1 -> VideoEvent.Frame(AccessUnit(1, portrait, 20, null, byteArrayOf(3))) // mismatched P-frame
+                2 -> VideoEvent.Frame(AccessUnit(2, portrait, 30, byteArrayOf(4), byteArrayOf(5))) // rotated IDR
+                else -> error("end")
+            }
+
+            override fun lostReference() {
+                lostRefCount++
+            }
+        }
+        val decoder = VideoStreamDecoder(source, FakeSurface(), { newSize ->
+            val currentCodecDrains = codecs.last().drainedRenders.size
+            observedSizes.add(newSize to currentCodecDrains)
+        }) { _, _ -> FakeCodecHandle().also { codecs.add(it) } }
+
+        assertEquals("end", runCatching { decoder.run() }.exceptionOrNull()?.message)
+        assertEquals(1, lostRefCount)
+        assertEquals(2, codecs.size)
+        // First IDR reports after drain (1); rotated IDR reports before drain (0) so UI updates aspect early.
+        assertEquals(listOf(landscape to 1, portrait to 0), observedSizes)
+    }
+
     @Test fun detachStopsRenderingAndReattachRebindsWithoutRecreatingCodec(): Unit = runBlocking {
         val surface1 = FakeSurface()
         val surface2 = FakeSurface()

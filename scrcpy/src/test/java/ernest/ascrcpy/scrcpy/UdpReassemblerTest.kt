@@ -14,7 +14,7 @@ class UdpReassemblerTest {
         byteArrayOf(0, 0, 1, 101).copyInto(this)
     }
 
-    private fun packets(number: Int, key: Boolean = false): List<ByteArray> {
+    private fun packets(number: Int, key: Boolean = false, width: Int = 2048, height: Int = 930): List<ByteArray> {
         val payload = if (key) cfg + data else data
         val parity = if (key) 5 else 3
         val result = mutableListOf<ByteArray>()
@@ -29,7 +29,7 @@ class UdpReassemblerTest {
             ReedSolomon.create(k, parity).encodeParity(shards, 0, 1100)
             shards.forEachIndexed { i, bytes ->
                 result += ByteBuffer.allocate(1152).putInt(0x41535631).put(token).putInt(0)
-                    .putInt(number).putLong(123456).putInt(payload.size).putShort(2048).putShort(930)
+                    .putInt(number).putLong(123456).putInt(payload.size).putShort(width.toShort()).putShort(height.toShort())
                     .putInt(if (key) cfg.size else 0).putShort(base.toShort()).put(i.toByte())
                     .put(if (key) 1 else 0).put(bytes).array()
             }
@@ -75,17 +75,84 @@ class UdpReassemblerTest {
         feed(packets(1).drop(4), 10)
         feed(packets(2), 30)
         assertNull(receiver.poll(50))
+        // 90ms jitter should not falsely trigger reset
         assertNull(receiver.poll(100))
-        assertTrue(receiver.requestReset(100))
-        assertFalse(receiver.requestReset(500))
-        feed(packets(3), 501)
-        assertNull(receiver.poll(501))
-        feed(packets(4, true), 600)
-        assertEquals(4, receiver.poll(600)!!.number)
-        feed(packets(6), 620)
-        assertNull(receiver.poll(710))
-        assertFalse(receiver.requestReset(800))
-        assertTrue(receiver.requestReset(1000))
+        assertFalse(receiver.requestReset(100))
+        // After 250ms + size/1500 (~258ms) expires, loseSync triggers reset
+        assertNull(receiver.poll(270))
+        assertTrue(receiver.requestReset(270))
+        assertFalse(receiver.requestReset(600))
+        feed(packets(3), 601)
+        assertNull(receiver.poll(601))
+        feed(packets(4, true), 700)
+        assertEquals(4, receiver.poll(700)!!.number)
+        feed(packets(6), 720)
+        assertNull(receiver.poll(980))
+        assertFalse(receiver.requestReset(1000))
+        assertTrue(receiver.requestReset(1170))
+    }
+
+    @Test fun normalJitterWithin250msRecoversWithoutReset() {
+        feed(packets(0, true), 1)
+        assertEquals(0, receiver.poll(1)!!.number)
+        val p1 = packets(1)
+        feed(p1.dropLast(4), 10)
+        assertNull(receiver.poll(150))
+        assertFalse(receiver.requestReset(150))
+        feed(listOf(p1[p1.size - 4]), 160)
+        assertEquals(1, receiver.poll(160)!!.number)
+        assertFalse(receiver.requestReset(160))
+    }
+
+    @Test fun resetCooldownBacksOffAndResetsOnSync() {
+        assertFalse(receiver.requestReset(899))
+        assertTrue(receiver.requestReset(900))
+        // Next reset allowed at 900 + 900 = 1800, which doubles cooldown to 1800ms
+        assertFalse(receiver.requestReset(1799))
+        assertTrue(receiver.requestReset(1800))
+        // Next reset allowed at 1800 + 1800 = 3600, which doubles cooldown to 3600ms
+        assertFalse(receiver.requestReset(3599))
+        assertTrue(receiver.requestReset(3600))
+        assertFalse(receiver.requestReset(7199))
+        // Syncing on a fresh IDR resets cooldown back to 900ms
+        feed(packets(0, true), 7200)
+        assertEquals(0, receiver.poll(7200)!!.number)
+        receiver.loseSync(7500)
+        assertTrue(receiver.requestReset(7500))
+        assertFalse(receiver.requestReset(8399))
+        assertTrue(receiver.requestReset(8400))
+    }
+
+    @Test fun expiredOldIdrWhileUnsyncedDoesNotDropNewerArrivingIdr() {
+        feed(packets(1, true).drop(6), 10)
+        assertNull(receiver.poll(10))
+        val newerIdr = packets(2, true)
+        feed(newerIdr.take(5), 250)
+        // At 280ms frame 1 expires, but frame 2 (arrived at 250ms) must survive.
+        assertNull(receiver.poll(280))
+        feed(newerIdr.drop(5), 290)
+        assertEquals(2, receiver.poll(290)!!.number)
+    }
+
+    @Test fun sizeChangeSignalsImmediatelyOnNewIdrAndRejectsMismatchedPFrame() {
+        feed(packets(0, true, width = 2048, height = 930), 1)
+        assertEquals(VideoSize(2048, 930), receiver.poll(1)!!.size)
+        assertNull(receiver.pollSizeChange())
+
+        // Mismatched-size P-frame immediately loses sync without buffering
+        feed(packets(1, key = false, width = 930, height = 2048), 20)
+        assertNull(receiver.pollSizeChange())
+        assertTrue(receiver.requestReset(20))
+
+        // First shard of new-size IDR immediately signals pollSizeChange()
+        val rotatedIdr = packets(2, key = true, width = 930, height = 2048)
+        receiver.accept(rotatedIdr.first(), rotatedIdr.first().size, 50)
+        assertEquals(VideoSize(930, 2048), receiver.pollSizeChange())
+        assertNull(receiver.pollSizeChange())
+        feed(rotatedIdr.drop(1), 60)
+        val unit = receiver.poll(60)!!
+        assertEquals(2, unit.number)
+        assertEquals(VideoSize(930, 2048), unit.size)
     }
 
     @Test fun missingInitialKeyRetriesAndRejectsForeignOrMalformedPackets() {
@@ -93,7 +160,9 @@ class UdpReassemblerTest {
         assertNull(receiver.poll(100))
         assertFalse(receiver.requestReset(899))
         assertTrue(receiver.requestReset(900))
+        assertFalse(receiver.requestReset(1799))
         assertTrue(receiver.requestReset(1800))
+        assertFalse(receiver.requestReset(3599))
         val p = packets(2, true).first()
         assertNull(receiver.accept(p, 51, 1900))
         assertNull(receiver.accept(p.copyOf().apply { this[4] = 0 }, p.size, 1900))

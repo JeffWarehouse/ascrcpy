@@ -17,9 +17,13 @@ internal class UdpSession(val socket: DatagramSocket, val token: ByteArray, val 
     override fun close() = socket.close()
 }
 
-internal class UdpVideoSource(private val session: UdpSession, private val reset: suspend () -> Unit) : VideoSource {
+internal class UdpVideoSource(
+    private val session: UdpSession,
+    private val clockMs: () -> Long = ::monotonicMs,
+    private val reset: suspend () -> Unit,
+) : VideoSource {
     private val packet = DatagramPacket(ByteArray(1201), 1201)
-    private var lastPacket = monotonicMs()
+    private var lastPacket = clockMs()
     private val buffer = UdpReassembler(session.token, lastPacket)
     private var lastFrame = lastPacket
     private var reportTime = lastPacket
@@ -36,7 +40,15 @@ internal class UdpVideoSource(private val session: UdpSession, private val reset
     private fun record(seq: Int) {
         val start = base ?: seq.also { base = it }
         val delta = seq - start
-        if (delta < 0) return
+        if (delta < 0) {
+            if (delta <= -65536) {
+                base = seq
+                received.clear()
+                span = 1
+                received.add(seq)
+            }
+            return
+        }
         if (delta >= 65536) {
             base = seq
             received.clear()
@@ -48,18 +60,21 @@ internal class UdpVideoSource(private val session: UdpSession, private val reset
     override suspend fun next(): VideoEvent {
         while (true) {
             currentCoroutineContext().ensureActive()
-            val now = monotonicMs()
+            val now = clockMs()
             if (invalidated.getAndSet(false)) buffer.loseSync(now)
             check(now - lastPacket < 6000) { "UDP video timeout" }
             check(now - lastFrame < 15000) { "UDP keyframe recovery timeout" }
             if (now - reportTime >= 1000) {
-                val loss = if (span == 0) 10000 else 10000 * (span - received.size) / span
+                val loss = if (span == 0) 0 else 10000 * (span - received.size).coerceAtLeast(0) / span
                 session.send("REPORT ${session.key} $loss")
                 reportTime = now
-                base = base?.plus(span)
-                span = 0
-                received.clear()
+                if (span > 0) {
+                    base = base?.plus(span)
+                    span = 0
+                    received.clear()
+                }
             }
+            buffer.pollSizeChange()?.let { return VideoEvent.Size(it) }
             buffer.poll(now)?.let {
                 lastFrame = now
                 return VideoEvent.Frame(it)
@@ -71,7 +86,7 @@ internal class UdpVideoSource(private val session: UdpSession, private val reset
             } catch (_: SocketTimeoutException) {
                 continue
             }
-            val arrival = monotonicMs()
+            val arrival = clockMs()
             buffer.accept(packet.data, packet.length, arrival)?.let {
                 lastPacket = arrival
                 record(it)

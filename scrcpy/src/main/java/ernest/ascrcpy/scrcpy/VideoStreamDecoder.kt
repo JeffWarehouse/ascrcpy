@@ -80,18 +80,25 @@ internal class VideoStreamDecoder(
     }
 
     private fun decodeFrame(frame: AccessUnit) {
+        var notifyEarlySize = false
         val accepted = synchronized(codecLock) {
+            if (frame.config == null && size != null && frame.size != size) {
+                return@synchronized false
+            }
             if (frame.config != null) {
+                val sizeChanged = size != null && size != frame.size
                 configure(frame.size)
+                notifyEarlySize = sizeChanged && decoder != null
                 queue(frame.config, FLAG_CONFIG)
             }
             if (decoder == null) return@synchronized false
+            if (notifyEarlySize) onVideoSize(frame.size)
             queue(frame.data, frame.pts)
             drain()
             decoder != null
         }
         if (!accepted) source.lostReference()
-        else if (frame.config != null) onVideoSize(frame.size)
+        else if (frame.config != null && !notifyEarlySize) onVideoSize(frame.size)
     }
 
     private fun configure(newSize: VideoSize) {
@@ -155,7 +162,14 @@ internal class VideoStreamDecoder(
             runCatching {
                 queueLocked(packet, ptsAndFlags)
             }.onFailure {
-                if (it is InputUnavailable && source is TcpVideoSource) return
+                if (it is InputUnavailable) {
+                    if (source is TcpVideoSource) return
+                    val retried = runCatching {
+                        decoder?.drainOutput(currentSurface?.isValid == true)
+                        queueLocked(packet, ptsAndFlags)
+                    }.isSuccess
+                    if (retried) return
+                }
                 releaseDecoderLocked()
                 needsReconfigure = true
             }
