@@ -6,6 +6,9 @@ import java.nio.ByteBuffer
 private const val SHARD = 1100
 private const val HEADER = 52
 private const val MAX_FRAME = 2 * 1024 * 1024
+private const val BASE_FRAME_TIMEOUT_MS = 250L
+private const val BASE_RESET_COOLDOWN_MS = 900L
+private const val MAX_RESET_COOLDOWN_MS = 3600L
 
 internal data class AccessUnit(val number: Int, val size: VideoSize, val pts: Long, val config: ByteArray?, val data: ByteArray)
 
@@ -25,7 +28,7 @@ private class Frame(val meta: Meta, val since: Long) {
     val blocks = mutableMapOf<Int, Block>()
     val done = BooleanArray((meta.count + 9) / 10)
     var remaining = done.size
-    val expires = since + 75 + meta.total / 1500
+    val expires = since + BASE_FRAME_TIMEOUT_MS + meta.total / 1500
 }
 
 /** Single reader. Signed subtraction compares frame numbers within a half-range across wrap. */
@@ -34,9 +37,14 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
     private val codecs = mutableMapOf<Pair<Int, Int>, ReedSolomon>()
     private var expected: Int? = null
     private var synced = false
-    private var nextReset = start + 900
-    private var lastReset = start - 900
+    private var nextReset = start + BASE_RESET_COOLDOWN_MS
+    private var lastReset = start - BASE_RESET_COOLDOWN_MS
+    private var resetCooldown = BASE_RESET_COOLDOWN_MS
     private var lastSize: VideoSize? = null
+    private var reportedSize: VideoSize? = null
+    private var pendingSize: VideoSize? = null
+
+    fun pollSizeChange(): VideoSize? = pendingSize?.also { pendingSize = null }
 
     fun accept(packet: ByteArray, length: Int, now: Long): Int? {
         if (length !in HEADER + 1..HEADER + SHARD || length > packet.size) return null
@@ -58,6 +66,16 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         val k = minOf(10, meta.count - base)
         if (base !in 0 until meta.count || base % 10 != 0 || index !in 0 until k + meta.parity) return null
         if (expected?.let { number - it < 0 } == true || (!synced && config == 0)) return seq
+        if (lastSize != null && size != lastSize) {
+            if (config == 0) {
+                loseSync(now)
+                return seq
+            }
+            if (size != reportedSize) {
+                reportedSize = size
+                pendingSize = size
+            }
+        }
         if (number !in frames && (frames.size >= 12 || frames.values.sumOf { it.meta.total } + total > 8 * 1024 * 1024)) {
             loseSync(now)
             if (config == 0) return seq
@@ -89,8 +107,12 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         val number = key?.key ?: expected
         val frame = frames[number]
         if (frame == null || frame.remaining > 0) {
-            val deadline = frame?.expires ?: frames.values.minOfOrNull { it.since + 75 }
-            if (deadline != null && now >= deadline) loseSync(now)
+            if (!synced) {
+                frames.entries.removeAll { (_, f) -> now >= f.expires }
+            } else {
+                val deadline = frame?.expires ?: frames.values.minOfOrNull { it.since + BASE_FRAME_TIMEOUT_MS }
+                if (deadline != null && now >= deadline) loseSync(now)
+            }
             return null
         }
         val m = frame.meta
@@ -102,21 +124,25 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         expected = id + 1
         frames.keys.removeAll { it - id <= 0 }
         synced = true
+        resetCooldown = BASE_RESET_COOLDOWN_MS
         lastSize = m.size
+        reportedSize = m.size
+        if (pendingSize == m.size) pendingSize = null
         val cfg = if (m.config > 0) frame.bytes.copyOf(m.config) else null
         return AccessUnit(id, m.size, m.pts, cfg, if (cfg == null) frame.bytes else frame.bytes.copyOfRange(m.config, m.total))
     }
 
     fun loseSync(now: Long) {
         frames.clear()
-        if (synced) nextReset = maxOf(lastReset + 900, now)
+        if (synced) nextReset = maxOf(lastReset + BASE_RESET_COOLDOWN_MS, now)
         synced = false
     }
 
     fun requestReset(now: Long): Boolean {
         if (synced || now < nextReset) return false
         lastReset = now
-        nextReset = now + 900
+        nextReset = now + resetCooldown
+        resetCooldown = minOf(resetCooldown * 2, MAX_RESET_COOLDOWN_MS)
         return true
     }
 }
