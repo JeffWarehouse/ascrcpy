@@ -1,0 +1,1 @@
+{"name":"ascrcpy-gateway","version":"1.0.0","private":true,"scripts":{"test":"node test.js"},"dependencies":{"@subspace/reed-solomon-erasure.wasm":"0.2.5"}}

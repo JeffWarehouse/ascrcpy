@@ -158,6 +158,7 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     onOrientationModeChange = viewModel::setOrientationMode,
     onStreamQualityChange = viewModel::setStreamQuality,
     onStreamAudioChange = viewModel::setStreamAudioEnabled,
+    onUdpGatewayChange = viewModel::setUdpGatewayEnabled,
     onSendText = viewModel::sendText,
     onPasteClipboard = viewModel::pasteClipboardText,
     onClearRemoteInput = viewModel::clearRemoteInput,
@@ -206,6 +207,7 @@ internal fun MainScreen(
   onAllowInAppRotationChange: (Boolean) -> Unit = {},
   onStreamQualityChange: (StreamQuality) -> Unit = {},
   onStreamAudioChange: (Boolean) -> Unit = {},
+  onUdpGatewayChange: (Boolean) -> Unit = {},
   onSendText: (String) -> Unit = {},
   onPasteClipboard: (String) -> Unit = {},
   onClearRemoteInput: () -> Unit = {},
@@ -238,6 +240,7 @@ internal fun MainScreen(
   if (state.connected && fullscreen) {
     Box(screenModifier.fillMaxSize().background(Color.Black)) {
       AspectRatioRemoteSurface(videoSize, onSurfaceCreated, onSurfaceDestroyed, onTouch, Modifier.fillMaxSize())
+      VideoStatsLabel(state.scrcpyState, Modifier.safeDrawingPadding())
       FloatingRemote(onKey, { fullscreen = false }, state.displayPower, onToggleDisplayPower,
         { showTextInputDialog = true }, { showDevicePicker = true }, remoteState,
         Modifier.fillMaxSize().safeDrawingPadding())
@@ -253,6 +256,7 @@ internal fun MainScreen(
       onOrientationModeChange = onOrientationModeChange,
       onStreamQualityChange = onStreamQualityChange,
       onStreamAudioChange = onStreamAudioChange,
+      onUdpGatewayChange = onUdpGatewayChange,
       previewControls = {
         FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower,
           { showTextInputDialog = true }, { showDevicePicker = true }, remoteState, Modifier.fillMaxSize())
@@ -344,6 +348,7 @@ private fun NormalScreen(
   onOrientationModeChange: (OrientationMode) -> Unit,
   onStreamQualityChange: (StreamQuality) -> Unit,
   onStreamAudioChange: (Boolean) -> Unit,
+  onUdpGatewayChange: (Boolean) -> Unit,
   previewControls: @Composable () -> Unit,
 ) {
   Scaffold(modifier.fillMaxSize()) { padding ->
@@ -584,13 +589,14 @@ private fun NormalScreen(
             }
             Box(Modifier.fillMaxWidth().height(420.dp).clip(MaterialTheme.shapes.medium).background(Color.Black)) {
               AspectRatioRemoteSurface(videoSize, onSurfaceCreated, onSurfaceDestroyed, onTouch, Modifier.fillMaxSize())
+              VideoStatsLabel(state.scrcpyState)
               previewControls()
             }
             Text(scrcpyStatus(state.scrcpyState), color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
         }
       }
-      StreamSettingsCard(state.streamSettings, onStreamQualityChange, onStreamAudioChange)
+      StreamSettingsCard(state.streamSettings, onStreamQualityChange, onStreamAudioChange, onUdpGatewayChange)
       if (state.console.isNotBlank()) {
         Card(Modifier.fillMaxWidth()) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1658,6 +1664,24 @@ private fun RemoteTextInputDialog(
       }
     },
   )
+}
+
+@Composable
+private fun VideoStatsLabel(state: ScrcpyState, modifier: Modifier = Modifier) {
+  val stream = state as? ScrcpyState.Streaming ?: return
+  val stats by (stream.stats ?: return).collectAsStateWithLifecycle()
+  val size = stream.videoSize
+  val label = if (stats.resets == null) {
+    stringResource(R.string.video_stats_tcp, stats.fps, size.width, size.height)
+  } else {
+    val loss = stats.lossBps?.let {
+      java.text.NumberFormat.getPercentInstance().apply { maximumFractionDigits = 2 }.format(it / 10000.0)
+    } ?: stringResource(R.string.video_stats_pending)
+    stringResource(R.string.video_stats_udp, stats.fps, size.width, size.height, loss, checkNotNull(stats.resets))
+  }
+  Text(label, modifier.padding(4.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .78f),
+    RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+    color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable

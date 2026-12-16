@@ -12,6 +12,88 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class VideoStreamDecoderTest {
+    @Test fun udpInputRetryCountsBothDrainsInFps(): Unit = runBlocking {
+        val output = FakeCodecHandle()
+        val meter = VideoMeter(true, 0)
+        var attempts = 0
+        val codec = object : VideoCodecHandle by output {
+            override fun queueInput(packet: ByteArray, presentationTimeUs: Long, flags: Int, timeoutUs: Long) {
+                if (flags == 0 && attempts++ == 0) throw InputUnavailable()
+                output.queueInput(packet, presentationTimeUs, flags, timeoutUs)
+            }
+        }
+        var sent = false
+        val source = object : VideoSource {
+            override suspend fun next(): VideoEvent {
+                if (sent) error("end")
+                sent = true
+                return VideoEvent.Frame(AccessUnit(0, VideoSize(640, 360), 1, byteArrayOf(1), byteArrayOf(2)))
+            }
+            override fun lostReference() = error("unexpected reset")
+        }
+        val decoder = VideoStreamDecoder(source, FakeSurface(), {}) { _, _ -> codec }
+        decoder.meter = meter
+        assertEquals("end", runCatching { decoder.run() }.exceptionOrNull()?.message)
+        assertEquals(2, attempts)
+        assertEquals(listOf(2, 0), output.queuedFlags)
+        meter.sample(1000)
+        assertEquals(2, meter.stats.value.fps)
+    }
+
+    @Test fun udpReportsStreamingOnlyAfterConfigAndKeyAreQueued(): Unit = runBlocking {
+        val size = VideoSize(2048, 930)
+        val codec = FakeCodecHandle()
+        var state: ScrcpyState = ScrcpyState.ConnectingStreams
+        var calls = 0
+        val source = object : VideoSource {
+            override suspend fun next(): VideoEvent {
+                if (calls++ == 0) {
+                    assertEquals(ScrcpyState.ConnectingStreams, state)
+                    return VideoEvent.Frame(AccessUnit(1, size, 50, byteArrayOf(1), byteArrayOf(2)))
+                }
+                error("end")
+            }
+        }
+        val decoder = VideoStreamDecoder(source, FakeSurface(), {
+            assertEquals(listOf(2, 0), codec.queuedFlags)
+            assertEquals(listOf(true), codec.drainedRenders)
+            state = ScrcpyState.Streaming(it)
+        }) { _, _ -> codec }
+        assertEquals("end", runCatching { decoder.run() }.exceptionOrNull()?.message)
+        assertEquals(ScrcpyState.Streaming(size), state)
+    }
+
+    @Test fun udpUpdatesVideoSizeBeforeDrainingRotatedIdrAndRejectsMismatchedPFrame(): Unit = runBlocking {
+        val landscape = VideoSize(2048, 930)
+        val portrait = VideoSize(930, 2048)
+        val codecs = mutableListOf<FakeCodecHandle>()
+        val observedSizes = mutableListOf<Pair<VideoSize, Int>>()
+        var lostRefCount = 0
+        var step = 0
+        val source = object : VideoSource {
+            override suspend fun next(): VideoEvent = when (step++) {
+                0 -> VideoEvent.Frame(AccessUnit(0, landscape, 10, byteArrayOf(1), byteArrayOf(2)))
+                1 -> VideoEvent.Frame(AccessUnit(1, portrait, 20, null, byteArrayOf(3))) // mismatched P-frame
+                2 -> VideoEvent.Frame(AccessUnit(2, portrait, 30, byteArrayOf(4), byteArrayOf(5))) // rotated IDR
+                else -> error("end")
+            }
+
+            override fun lostReference() {
+                lostRefCount++
+            }
+        }
+        val decoder = VideoStreamDecoder(source, FakeSurface(), { newSize ->
+            val currentCodecDrains = codecs.last().drainedRenders.size
+            observedSizes.add(newSize to currentCodecDrains)
+        }) { _, _ -> FakeCodecHandle().also { codecs.add(it) } }
+
+        assertEquals("end", runCatching { decoder.run() }.exceptionOrNull()?.message)
+        assertEquals(1, lostRefCount)
+        assertEquals(2, codecs.size)
+        // First IDR reports after drain (1); rotated IDR reports before drain (0) so UI updates aspect early.
+        assertEquals(listOf(landscape to 1, portrait to 0), observedSizes)
+    }
+
     @Test fun detachStopsRenderingAndReattachRebindsWithoutRecreatingCodec(): Unit = runBlocking {
         val surface1 = FakeSurface()
         val surface2 = FakeSurface()
@@ -259,9 +341,10 @@ class VideoStreamDecoderTest {
             queuedFlags.add(flags)
         }
 
-        override fun drainOutput(render: Boolean) {
+        override fun drainOutput(render: Boolean): Int {
             if (failOnDrain) error("drain failed")
             drainedRenders.add(render)
+            return 1
         }
 
         override fun release() {

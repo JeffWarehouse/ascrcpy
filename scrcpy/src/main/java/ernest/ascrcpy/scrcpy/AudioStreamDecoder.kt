@@ -7,19 +7,50 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import ernest.ascrcpy.adb.AdbChannel
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
-internal class AudioStreamDecoder(channel: AdbChannel) {
+internal class AudioStreamDecoder(
+    channel: AdbChannel,
+    private val lowLatency: Boolean = false,
+    private val trace: (String) -> Unit = {},
+) {
     private val stream = AudioStreamReader(channel)
     private var track: AudioTrack? = null
 
+    private var packets = 0L
+    private var pcmBytes = 0L
+    private var backlog: PcmBacklog? = null
+    private data class Submission(val mappedUs: Long, val submittedUs: Long)
+    private val submitted = linkedMapOf<Long, Submission>()
+    private var unmatched = 0L
+    private val overflow = AtomicLong()
+    private var skipped = 0L
+    private var latePcm = 0L
+    private var flushes = 0L
+    private var lastLog = 0L
+    private var peakArrival = 0L
+    private var peakLocal = 0L
+    private var peakTrack = 0L
+    private var peakCodec = 0L
+
+    private fun nowUs() = System.nanoTime() / 1000L
+
     suspend fun run() {
-        if (!stream.readAacHeader()) return
+        trace("job started")
+        if (!stream.readAacHeader()) {
+            trace("capture unavailable (codec=0)")
+            return
+        }
+        trace("AAC header received")
 
         val config = stream.readPacket()
         check(config.isConfig) { "Missing scrcpy AAC AudioSpecificConfig" }
+        trace("AAC config received")
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNEL_COUNT)
         format.setByteBuffer("csd-0", ByteBuffer.wrap(config.data))
 
@@ -28,8 +59,16 @@ internal class AudioStreamDecoder(channel: AdbChannel) {
             decoder.configure(format, null, null, 0)
             decoder.start()
             val info = MediaCodec.BufferInfo()
+            if (lowLatency) {
+                playLive(decoder, info)
+                return
+            }
             while (true) {
                 val packet = stream.readPacket()
+                if (!packet.isConfig) {
+                    packets++
+                    if (packets == 1L || packets % 500 == 0L) trace("AAC packets=$packets pcmBytes=$pcmBytes")
+                }
                 queue(decoder, info, packet)
                 drain(decoder, info)
             }
@@ -43,9 +82,61 @@ internal class AudioStreamDecoder(channel: AdbChannel) {
         }
     }
 
-    private suspend fun queue(decoder: MediaCodec, info: MediaCodec.BufferInfo, packet: AudioStreamReader.Packet) {
+    private suspend fun playLive(decoder: MediaCodec, info: MediaCodec.BufferInfo) = coroutineScope {
+        val pending = audioQueue { overflow.incrementAndGet() }
+        val reader = launch {
+            val timeline = AudioTimeline()
+            try {
+                while (true) {
+                    val packet = stream.readPacket()
+                    val arrival = nowUs()
+                    val mapped = if (packet.isConfig) arrival else timeline.map(packet.presentationTimeUs, arrival)
+                    pending.send(TimedAac(packet, arrival, mapped))
+                }
+            } finally {
+                pending.close()
+            }
+        }
+        try {
+            for (item in pending) {
+                val now = nowUs()
+                if (!item.packet.isConfig) {
+                    packets++
+                    if (packets == 1L) trace("AAC packets=1 pcmBytes=0")
+                    peakArrival = maxOf(peakArrival, item.arrivalUs - item.mappedUs)
+                    peakLocal = maxOf(peakLocal, now - item.arrivalUs)
+                    if (now - lastLog >= 2_000_000L) {
+                        trace("AAC packets=$packets pcmBytes=$pcmBytes arrivalExtraMs=${peakArrival / 1000} " +
+                            "queueMs=${peakLocal / 1000} codecMs=${peakCodec / 1000} trackMs=${peakTrack / 1000} " +
+                            "overflow=${overflow.get()} stale=$skipped pcmDrop=$latePcm flush=$flushes unmatched=$unmatched")
+                        lastLog = now
+                        peakArrival = 0
+                        peakLocal = 0
+                        peakTrack = 0
+                        peakCodec = 0
+                    }
+                }
+                queue(decoder, info, item.packet, item)
+                drain(decoder, info)
+            }
+        } finally {
+            reader.cancel()
+            pending.cancel()
+        }
+    }
+
+    private suspend fun queue(
+        decoder: MediaCodec,
+        info: MediaCodec.BufferInfo,
+        packet: AudioStreamReader.Packet,
+        timed: TimedAac? = null,
+    ) {
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (timed != null && timed.stale(nowUs())) {
+                skipped++
+                return
+            }
             val index = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
             if (index < 0) {
                 drain(decoder, info)
@@ -56,6 +147,10 @@ internal class AudioStreamDecoder(channel: AdbChannel) {
             input.put(packet.data)
             val flags = if (packet.isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
             decoder.queueInputBuffer(index, 0, packet.data.size, packet.presentationTimeUs, flags)
+            if (timed != null && !packet.isConfig) {
+                submitted[packet.presentationTimeUs] = Submission(timed.mappedUs, nowUs())
+                if (submitted.size > 64) submitted.remove(submitted.keys.first())
+            }
             return
         }
     }
@@ -78,7 +173,8 @@ internal class AudioStreamDecoder(channel: AdbChannel) {
                             val pcm = checkNotNull(decoder.getOutputBuffer(index))
                             pcm.limit(info.offset + info.size)
                             pcm.position(info.offset)
-                            writePcm(checkNotNull(track), pcm)
+                            val timed = submitted.remove(info.presentationTimeUs)
+                            writePcm(checkNotNull(track), pcm, timed)
                         }
                     } finally {
                         decoder.releaseOutputBuffer(index, false)
@@ -115,15 +211,60 @@ internal class AudioStreamDecoder(channel: AdbChannel) {
                 .build())
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setBufferSizeInBytes(bufferSize)
-            .build()
+            .build().also { output ->
+                if (lowLatency) {
+                    val bytes = when (encoding) {
+                        AudioFormat.ENCODING_PCM_16BIT -> 2
+                        AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_32BIT -> 4
+                        AudioFormat.ENCODING_PCM_8BIT -> 1
+                        AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+                        else -> 0
+                    }
+                    backlog = if (bytes > 0) PcmBacklog(sampleRate, output.channelCount * bytes) else null
+                    val original = output.bufferSizeInFrames
+                    val target = sampleRate * 80 / 1000
+                    if (original > target) output.setBufferSizeInFrames(target)
+                    trace("track rate=$sampleRate frames=$original active=${output.bufferSizeInFrames}")
+                }
+            }
     }
 
-    private suspend fun writePcm(track: AudioTrack, pcm: ByteBuffer) {
+    private fun flushTrack(track: AudioTrack) {
+        track.pause()
+        track.flush()
+        backlog?.flushed()
+        track.play()
+        flushes++
+    }
+
+    private suspend fun writePcm(track: AudioTrack, pcm: ByteBuffer, timed: Submission?) {
+        val start = nowUs()
+        if (lowLatency) {
+            val age = timed?.let { start - it.mappedUs } ?: 0L
+            if (timed != null) peakCodec = maxOf(peakCodec, start - timed.submittedUs) else unmatched++
+            val queued = backlog?.queuedUs(track.playbackHeadPosition) ?: 0L
+            peakTrack = maxOf(peakTrack, queued)
+            if (PcmBacklog.overloaded(age, queued)) flushTrack(track)
+            if (age >= AudioTimeline.MAX_AGE_US) {
+                latePcm++
+                return
+            }
+        }
         while (pcm.hasRemaining()) {
             currentCoroutineContext().ensureActive()
+            if (lowLatency && nowUs() - start >= 45_000L) {
+                flushTrack(track)
+                latePcm++
+                return
+            }
             val written = track.write(pcm, pcm.remaining(), AudioTrack.WRITE_NON_BLOCKING)
             check(written >= 0) { "scrcpy AudioTrack write failed: $written" }
             if (written == 0) delay(5)
+            else {
+                if (pcmBytes == 0L) trace("first PCM write bytes=$written")
+                pcmBytes += written
+                backlog?.wrote(written)
+            }
         }
     }
 

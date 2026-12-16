@@ -13,8 +13,13 @@ enum class StreamQuality(val preferenceValue: String, internal val config: Scrcp
 data class StreamSettings(
   val quality: StreamQuality = StreamQuality.CLEAR,
   val audioEnabled: Boolean = ScrcpyConfig().audioEnabled,
+  // Deliberately excluded from preferences.
+  val udpGatewayEnabled: Boolean = false,
 ) {
-  internal fun toScrcpyConfig(): ScrcpyConfig = quality.config.copy(audioEnabled = audioEnabled)
+  internal fun toScrcpyConfig(host: String = ""): ScrcpyConfig = quality.config.copy(
+    audioEnabled = audioEnabled,
+    udpGatewayHost = host.takeIf { udpGatewayEnabled && it.isNotBlank() },
+  )
 }
 
 internal class StreamSettingsStore(private val preferences: SharedPreferences) {

@@ -6,11 +6,16 @@ data class ScrcpyConfig(
     val videoBitRate: Int = 8_000_000,
     val maxFps: Int = 60,
     val audioEnabled: Boolean = true,
+    /** Null disables the experimental UDP video gateway. */
+    val udpGatewayHost: String? = null,
+    val udpGatewayPort: Int = 41690,
 ) {
     init {
         require(maxSize >= 0)
         require(videoBitRate > 0)
         require(maxFps > 0)
+        require(udpGatewayHost == null || udpGatewayHost.isNotBlank())
+        require(udpGatewayPort in 1..65535)
     }
 }
 
@@ -21,6 +26,9 @@ sealed interface ScrcpyState {
     data object InstallingServer : ScrcpyState
     data object StartingServer : ScrcpyState
     data object ConnectingStreams : ScrcpyState
-    data class Streaming(val videoSize: VideoSize) : ScrcpyState
+    data class Streaming(
+        val videoSize: VideoSize,
+        val stats: kotlinx.coroutines.flow.StateFlow<VideoStats>? = null,
+    ) : ScrcpyState
     data class Failed(val cause: Throwable) : ScrcpyState
 }

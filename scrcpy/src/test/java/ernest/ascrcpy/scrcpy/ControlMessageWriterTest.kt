@@ -18,6 +18,12 @@ class ControlMessageWriterTest {
         override fun close() = Unit
     }
 
+    @Test fun resetUsesScrcpy4OpcodeOnly(): Unit = runBlocking {
+        val channel = RecordingChannel()
+        ControlMessageWriter(channel).resetVideo()
+        assertArrayEquals(byteArrayOf(17), channel.messages.single())
+    }
+
     @Test fun displayPowerUsesScrcpy4BooleanPayload(): Unit = runBlocking {
         val channel = RecordingChannel()
         val writer = ControlMessageWriter(channel)
