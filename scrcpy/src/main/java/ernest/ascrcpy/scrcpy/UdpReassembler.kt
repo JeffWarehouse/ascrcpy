@@ -38,7 +38,7 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
     private var lastReset = start - 900
     private var lastSize: VideoSize? = null
 
-    fun accept(packet: ByteArray, length: Int, now: Long): Int? {
+    fun accept(packet: ByteArray, length: Int, now: Long, assemble: Boolean = true): Int? {
         if (length !in HEADER + 1..HEADER + SHARD || length > packet.size) return null
         val b = ByteBuffer.wrap(packet, 0, length)
         if (b.int != 0x41535631 || token.size != 16 || token.any { it != b.get() }) return null
@@ -54,6 +54,7 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         if (total !in 1..MAX_FRAME || config !in 0..minOf(total - 1, 65536) ||
             flags != (if (config > 0) 1 else 0) || pts !in 0 until (1L shl 61) ||
             size.width !in 1..8192 || size.height !in 1..8192 || b.remaining() != minOf(total, SHARD)) return null
+        if (!assemble) return seq
         val meta = Meta(size, pts, total, config)
         val k = minOf(10, meta.count - base)
         if (base !in 0 until meta.count || base % 10 != 0 || index !in 0 until k + meta.parity) return null
@@ -111,6 +112,11 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         frames.clear()
         if (synced) nextReset = maxOf(lastReset + 900, now)
         synced = false
+    }
+
+    fun restart(now: Long) {
+        loseSync(now)
+        nextReset = now
     }
 
     fun requestReset(now: Long): Boolean {

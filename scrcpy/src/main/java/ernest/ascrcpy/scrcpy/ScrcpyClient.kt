@@ -44,9 +44,22 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
     @Volatile private var videoDecoder: VideoStreamDecoder? = null
     @Volatile private var sessionGeneration = 0L
 
+    private val outputLock = Any()
+    private var videoVisible = true
+
+    /** Only a stopped UDP session needs a fresh reference when visible again. */
+    fun setVideoVisible(visible: Boolean) {
+        synchronized(outputLock) {
+            videoVisible = visible
+            videoDecoder?.setVisible(visible)
+        }
+    }
+
     fun setSurface(surface: Surface?) {
-        currentSurface = surface
-        videoDecoder?.setSurface(surface?.let(::AndroidVideoSurfaceTarget))
+        synchronized(outputLock) {
+            currentSurface = surface
+            videoDecoder?.setSurface(surface?.let(::AndroidVideoSurfaceTarget))
+        }
     }
 
     suspend fun start(server: InputStream, surface: Surface?, config: ScrcpyConfig = ScrcpyConfig()) {
@@ -119,10 +132,11 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             controlChannel = control
             val writer = ControlMessageWriter(control)
             controller = writer
+            val meter = VideoMeter(udp != null)
             val source = if (udp == null) {
                 TcpVideoSource(checkNotNull(videoChannel))
             } else {
-                UdpVideoSource(udp) {
+                UdpVideoSource(udp, meter) {
                     Log.i("UdpGateway", "Requesting video reset")
                     writer.resetVideo()
                 }
@@ -130,15 +144,27 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             videoJob = scope!!.launch {
                 val decoder = VideoStreamDecoder(
                     source,
-                    currentSurface?.let(::AndroidVideoSurfaceTarget),
+                    initialSurface = null,
                     onVideoSize = { videoSize ->
                         if (generation == sessionGeneration) {
                             if (udp != null) Log.i("UdpGateway", "IDR queued: $videoSize")
-                            mutableState.value = ScrcpyState.Streaming(videoSize)
+                            mutableState.value = ScrcpyState.Streaming(videoSize, meter.stats)
                         }
                     },
                 )
-                videoDecoder = decoder
+                decoder.meter = meter
+                synchronized(outputLock) {
+                    if (generation != sessionGeneration) return@launch
+                    decoder.setVisible(videoVisible)
+                    decoder.setSurface(currentSurface?.let(::AndroidVideoSurfaceTarget))
+                    videoDecoder = decoder
+                }
+                val sampler = launch {
+                    while (isActive) {
+                        delay(1000)
+                        meter.sample(monotonicMs())
+                    }
+                }
                 try {
                     runCatching {
                         decoder.run()
@@ -149,6 +175,7 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
                         }
                     }
                 } finally {
+                    sampler.cancel()
                     if (videoDecoder === decoder) {
                         videoDecoder = null
                     }

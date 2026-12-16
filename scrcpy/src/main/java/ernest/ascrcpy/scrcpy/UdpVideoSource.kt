@@ -17,7 +17,11 @@ internal class UdpSession(val socket: DatagramSocket, val token: ByteArray, val 
     override fun close() = socket.close()
 }
 
-internal class UdpVideoSource(private val session: UdpSession, private val reset: suspend () -> Unit) : VideoSource {
+internal class UdpVideoSource(
+    private val session: UdpSession,
+    private val meter: VideoMeter,
+    private val reset: suspend () -> Unit,
+) : VideoSource {
     private val packet = DatagramPacket(ByteArray(1201), 1201)
     private var lastPacket = monotonicMs()
     private val buffer = UdpReassembler(session.token, lastPacket)
@@ -32,6 +36,41 @@ internal class UdpVideoSource(private val session: UdpSession, private val reset
     // Surface replacement can fail on the UI thread. Confine buffer mutation to next().
     private val invalidated = java.util.concurrent.atomic.AtomicBoolean()
     override fun lostReference() = invalidated.set(true)
+
+    private enum class Mode { LIVE, HIDDEN, WAIT_SURFACE, DISCARD, DRAIN }
+    private val mode = java.util.concurrent.atomic.AtomicReference(Mode.LIVE)
+    val live get() = mode.get() == Mode.LIVE
+
+    fun setVisible(visible: Boolean, attached: Boolean) {
+        if (!visible) mode.set(Mode.HIDDEN)
+        else mode.compareAndSet(Mode.HIDDEN, if (attached) Mode.DISCARD else Mode.WAIT_SURFACE)
+    }
+
+    fun surfaceChanged(attached: Boolean): Boolean {
+        if (attached) mode.compareAndSet(Mode.WAIT_SURFACE, Mode.DISCARD)
+        else {
+            mode.compareAndSet(Mode.DISCARD, Mode.WAIT_SURFACE)
+            mode.compareAndSet(Mode.DRAIN, Mode.WAIT_SURFACE)
+        }
+        return !live
+    }
+
+    // Single socket reader. Bound the drain even if incoming traffic never stops.
+    private suspend fun discardBacklog() {
+        val until = monotonicMs() + 40
+        session.socket.soTimeout = 1
+        try {
+            while (monotonicMs() < until && mode.get() == Mode.DRAIN) {
+                currentCoroutineContext().ensureActive()
+                packet.length = packet.data.size
+                session.socket.receive(packet)
+            }
+        } catch (_: SocketTimeoutException) {
+            // Queue empty.
+        } finally {
+            session.socket.soTimeout = 20
+        }
+    }
 
     private fun record(seq: Int) {
         val start = base ?: seq.also { base = it }
@@ -48,23 +87,40 @@ internal class UdpVideoSource(private val session: UdpSession, private val reset
     override suspend fun next(): VideoEvent {
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (mode.compareAndSet(Mode.DISCARD, Mode.DRAIN)) return VideoEvent.DiscardDecoder
+            if (mode.get() == Mode.DRAIN) {
+                discardBacklog()
+                if (!mode.compareAndSet(Mode.DRAIN, Mode.LIVE)) continue
+                lastPacket = monotonicMs()
+                lastFrame = lastPacket
+                reportTime = lastPacket
+                base = null
+                span = 0
+                received.clear()
+                meter.lossBps = null
+                buffer.restart(lastPacket)
+            }
             val now = monotonicMs()
             if (invalidated.getAndSet(false)) buffer.loseSync(now)
             check(now - lastPacket < 6000) { "UDP video timeout" }
-            check(now - lastFrame < 15000) { "UDP keyframe recovery timeout" }
+            check(!live || now - lastFrame < 15000) { "UDP keyframe recovery timeout" }
             if (now - reportTime >= 1000) {
                 val loss = if (span == 0) 10000 else 10000 * (span - received.size) / span
+                meter.lossBps = loss.takeIf { span > 0 }
                 session.send("REPORT ${session.key} $loss")
                 reportTime = now
                 base = base?.plus(span)
                 span = 0
                 received.clear()
             }
-            buffer.poll(now)?.let {
+            if (live) buffer.poll(now)?.let {
                 lastFrame = now
                 return VideoEvent.Frame(it)
             }
-            if (buffer.requestReset(now)) reset()
+            if (live && buffer.requestReset(now)) {
+                reset()
+                meter.resets = (meter.resets ?: 0) + 1
+            }
             packet.length = packet.data.size
             try {
                 session.socket.receive(packet)
@@ -72,7 +128,7 @@ internal class UdpVideoSource(private val session: UdpSession, private val reset
                 continue
             }
             val arrival = monotonicMs()
-            buffer.accept(packet.data, packet.length, arrival)?.let {
+            buffer.accept(packet.data, packet.length, arrival, assemble = live)?.let {
                 lastPacket = arrival
                 record(it)
             }

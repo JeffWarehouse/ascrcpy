@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import ernest.ascrcpy.service.MirroringSessionController
 import ernest.ascrcpy.service.MirroringService
 import ernest.ascrcpy.theme.AScrcpyTheme
 import ernest.ascrcpy.ui.main.MainScreen
@@ -71,10 +72,12 @@ class MainActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
+    MirroringSessionController.get(application).scrcpy.setVideoVisible(true)
     serviceBound = bindService(Intent(this, MirroringService::class.java), serviceConnection, 0)
   }
 
   override fun onStop() {
+    if (!isChangingConfigurations) MirroringSessionController.get(application).scrcpy.setVideoVisible(false)
     if (serviceBound) {
       runCatching { unbindService(serviceConnection) }
       serviceBound = false

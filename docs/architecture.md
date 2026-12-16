@@ -267,7 +267,9 @@ Idle → InstallingServer → StartingServer → ConnectingStreams → Streaming
 - Activity/Compose 提供和销毁 `Surface`；
 - `MirroringSessionController` 拥有 `AdbClient`、`ScrcpyClient`、`TailcatForwarder` 及会话状态，不在 `MainViewModel.onCleared()` 中销毁；
 - `MirroringService` 以 `connectedDevice` 前台服务类型运行保活通知（含「断开」操作按钮），避免切后台被系统回收；
-- `Surface` 销毁时仅解绑输出（解码器继续消费帧但不渲染），`Surface` 重建后通过 `MediaCodec.setOutputSurface()` 无缝重绑，不重连 ADB、不重启 `scrcpy-server`；
+- `ScrcpyState.Streaming.stats` 按会话提供 StateFlow。每秒按实际间隔统计提交渲染的输出缓冲数，UDP 复用 REPORT 丢包估算并累计成功写出的 RESET；
+- UDP 在非配置变更的 onStop 通过 `ScrcpyClient.setVideoVisible(false)` 暂停组帧和解码，继续收包与 REPORT。onStart 且 Surface 有效后，视频线程释放旧解码器、限时清空 socket、清理重组窗口并立即请求带配置的 IDR。仅 onPause 不触发；
+- TCP 和未切后台的普通 Surface 切换保持原行为。`Surface` 销毁时仅解绑输出（解码器继续消费帧但不渲染），`Surface` 重建后通过 `MediaCodec.setOutputSurface()` 无缝重绑，不重连 ADB、不重启 `scrcpy-server`；
 - `ScrcpyClient` 拥有 server、video、audio 和 control 通道与读取任务；
 - stop 或断开时取消读取任务并关闭会话通道，通过关闭 shell 通道触发 server 退出并停止前台服务。
 

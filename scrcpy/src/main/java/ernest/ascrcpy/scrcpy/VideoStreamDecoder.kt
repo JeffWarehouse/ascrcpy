@@ -35,10 +35,20 @@ internal class VideoStreamDecoder(
     private var pendingConfigPacket: ByteArray? = null
     private var needsReconfigure = false
 
+    var meter: VideoMeter? = null
+
+    fun setVisible(visible: Boolean) {
+        if (source !is UdpVideoSource) return
+        synchronized(codecLock) {
+            source.setVisible(visible, currentSurface?.isValid == true)
+        }
+    }
+
     fun setSurface(surface: VideoSurfaceTarget?) {
         val validSurface = surface?.takeIf { it.isValid }
         synchronized(codecLock) {
             currentSurface = validSurface
+            if (source is UdpVideoSource && source.surfaceChanged(validSurface != null)) return
             if (validSurface == null) return
             val codec = decoder
             val configuredSize = size
@@ -63,6 +73,7 @@ internal class VideoStreamDecoder(
         try {
             while (currentCoroutineContext().isActive) {
                 when (val event = source.next()) {
+                    VideoEvent.DiscardDecoder -> releaseDecoder()
                     is VideoEvent.Size -> {
                         configure(event.value)
                         onVideoSize(event.value)
@@ -81,6 +92,7 @@ internal class VideoStreamDecoder(
 
     private fun decodeFrame(frame: AccessUnit) {
         val accepted = synchronized(codecLock) {
+            if (source is UdpVideoSource && !source.live) return
             if (frame.config != null) {
                 configure(frame.size)
                 queue(frame.config, FLAG_CONFIG)
@@ -174,7 +186,8 @@ internal class VideoStreamDecoder(
             val codec = decoder ?: return
             val render = currentSurface?.isValid == true
             runCatching {
-                codec.drainOutput(render)
+                val count = codec.drainOutput(render)
+                if (render) meter?.rendered(count)
             }.onFailure {
                 releaseDecoderLocked()
                 needsReconfigure = true
@@ -204,7 +217,7 @@ internal class VideoStreamDecoder(
 internal interface VideoCodecHandle {
     fun setOutputSurface(surface: VideoSurfaceTarget)
     fun queueInput(packet: ByteArray, presentationTimeUs: Long, flags: Int, timeoutUs: Long)
-    fun drainOutput(render: Boolean)
+    fun drainOutput(render: Boolean): Int
     fun release()
 }
 
@@ -231,11 +244,13 @@ private fun createMediaCodecHandle(size: VideoSize, target: VideoSurfaceTarget):
             codec.queueInputBuffer(index, 0, packet.size, presentationTimeUs, flags)
         }
 
-        override fun drainOutput(render: Boolean) {
+        override fun drainOutput(render: Boolean): Int {
+            var count = 0
             while (true) {
                 val index = codec.dequeueOutputBuffer(info, 0)
-                if (index < 0) return
+                if (index < 0) return count
                 codec.releaseOutputBuffer(index, render)
+                count++
             }
         }
 

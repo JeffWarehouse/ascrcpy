@@ -26,6 +26,9 @@ sealed interface ScrcpyState {
     data object InstallingServer : ScrcpyState
     data object StartingServer : ScrcpyState
     data object ConnectingStreams : ScrcpyState
-    data class Streaming(val videoSize: VideoSize) : ScrcpyState
+    data class Streaming(
+        val videoSize: VideoSize,
+        val stats: kotlinx.coroutines.flow.StateFlow<VideoStats>? = null,
+    ) : ScrcpyState
     data class Failed(val cause: Throwable) : ScrcpyState
 }

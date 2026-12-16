@@ -70,6 +70,7 @@ Android TV that has no keyboard and no app store.
 - Shell execution, sync push, and multiplexed arbitrary ADB services.
 - Bundled, matching scrcpy-server 4.0, started and stopped as part of the session.
 - Low-latency H.264 decoding into a `SurfaceView` via `MediaCodec`.
+- Preview and fullscreen show rendered-output FPS and video dimensions. UDP also shows estimated packet loss and cumulative RESET requests. Returning after an Activity stop discards queued UDP video and requests a fresh keyframe once the surface is ready.
 - Experimental [UDP video gateway](gateway/README.md) (off by default). Enable it in stream settings or set `ScrcpyConfig(udpGatewayHost = "host", udpGatewayPort = 41690)`. Video uses Reed–Solomon protected datagrams, input stays on ADB and audio is disabled for this mode.
 - AAC audio forwarding from the target's system audio output on Android 11 or later. Library callers can turn it off per session with `ScrcpyConfig(audioEnabled = false)`.
 - The main screen's Mirroring settings save a Smooth, Clear, Data saver, or Original video preset and an audio forwarding toggle. Changes apply when you next start mirroring, including automatic start after connecting. Clear with audio on is the default. Original requests the device resolution at 16 Mbps and up to 60 fps, subject to encoder limits.

@@ -282,9 +282,10 @@ class VideoStreamDecoderTest {
             queuedFlags.add(flags)
         }
 
-        override fun drainOutput(render: Boolean) {
+        override fun drainOutput(render: Boolean): Int {
             if (failOnDrain) error("drain failed")
             drainedRenders.add(render)
+            return 1
         }
 
         override fun release() {
