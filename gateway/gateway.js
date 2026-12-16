@@ -32,7 +32,7 @@ function serve(rs) {
     console.log({reason, frames, keys, dropped, datagrams: seq})
   }
   const timer = setInterval(() => {
-    if (Date.now() - last > (session ? 10000 : 180000)) return finish('idle')
+    if (Date.now() - last > (session ? 120000 : 180000)) return finish('idle')
     const now = performance.now()
     budget = Math.min(16000, budget + (now - previous) * limit)
     previous = now
