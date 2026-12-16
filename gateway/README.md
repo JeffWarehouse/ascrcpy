@@ -12,7 +12,7 @@ node gateway.js $WindowsTailIP $PhoneTailIP 41690
 
 看到 listening 后，在 AScrcpy 投屏设置里开启「UDP 视频网关（实验）」并重新投屏。连接主机应指向 Windows 的 tailnet 地址，ADB 继续用原入口。手机 Logcat 过滤 UdpGateway。不要同时运行相同地址和端口的 P0 网关。网关不负责穿透防火墙，不能用内嵌 Tailcat TCP 转发替代系统 UDP 路由。
 
-- 首次 HELLO 后执行 adb connect、get-state、forward，最多 6 次，失败间隔 350 ms。网关消费视频连接的 dummy 后回 READY，手机接控制。没有音频。
+- 首次 HELLO 后执行 adb connect、get-state、forward，最多 6 次，失败间隔 350 ms。网关消费视频连接的 dummy 后回 READY，手机按设置先接可选的 AAC 音频，再接控制。两者都走原 ADB 链路，网关只接视频。
 - 空闲等首个 HELLO 最多 180 秒，之后 10 秒无有效 REPORT 或视频关闭即清理退出。每次投屏前重新运行。Ctrl+C 也会尝试删除本进程的 forward。异常强杀后检查 adb forward --list，仅移除本次残留映射。
 - 仅绑定 100.64.0.0/10 中明确指定的本机地址。来源必须是指定手机 IP，首个 HELLO 固定源端口和随机 128 位会话标识。标识由客户端生成，经 tailnet 发送，不是独立身份认证或报文 MAC。仅在可信 tailnet 与访问策略下使用。请勿记录会话标识。
 

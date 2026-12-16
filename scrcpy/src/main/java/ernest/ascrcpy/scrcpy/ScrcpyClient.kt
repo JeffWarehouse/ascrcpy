@@ -21,7 +21,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 
-class ScrcpyClient(private val adb: AdbClient) : Closeable {
+class ScrcpyClient internal constructor(
+    private val adb: AdbClient,
+    private val gatewayLog: (String) -> Unit,
+) : Closeable {
+    constructor(adb: AdbClient) : this(adb, { Log.i("UdpGateway", it) })
+
     private val mutableState = MutableStateFlow<ScrcpyState>(ScrcpyState.Idle)
     val state: StateFlow<ScrcpyState> = mutableState.asStateFlow()
 
@@ -72,7 +77,7 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             val scid = Random.nextInt(1, Int.MAX_VALUE)
             mutableState.value = ScrcpyState.StartingServer
             val gateway = config.udpGatewayHost
-            val audio = config.audioEnabled && gateway == null
+            val audio = config.audioEnabled
             val command = buildString {
                 append("CLASSPATH=$SERVER_PATH app_process / com.genymobile.scrcpy.Server $SERVER_VERSION ")
                 append("scid=${scid.toString(16).padStart(8, '0')} tunnel_forward=true ")
@@ -109,10 +114,10 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             mutableState.value = ScrcpyState.ConnectingStreams
             val socketName = "scrcpy_${scid.toString(16).padStart(8, '0')}"
             val udp = if (gateway != null) {
-                // Only open control after the gateway has consumed the video dummy byte.
-                val session = UdpGatewayProbe.handshake(gateway, config.udpGatewayPort, socketName.removePrefix("scrcpy_")) {
-                    Log.i("UdpGateway", it)
-                }
+                // READY confirms the gateway consumed the video slot and its dummy byte.
+                val session = UdpGatewayProbe.handshake(
+                    gateway, config.udpGatewayPort, socketName.removePrefix("scrcpy_"), gatewayLog,
+                )
                 if (generation != sessionGeneration) {
                     session.close()
                     return
@@ -121,8 +126,16 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
                 session
             } else {
                 videoChannel = openWithRetry("localabstract:$socketName")
-                if (audio) audioChannel = openWithRetry("localabstract:$socketName")
                 null
+            }
+            // Both video paths now own the first slot. scrcpy accepts optional audio before control.
+            if (audio) {
+                val channel = openWithRetry("localabstract:$socketName")
+                if (generation != sessionGeneration) {
+                    channel.close()
+                    return
+                }
+                audioChannel = channel
             }
             val control = openWithRetry("localabstract:$socketName")
             if (generation != sessionGeneration) {
