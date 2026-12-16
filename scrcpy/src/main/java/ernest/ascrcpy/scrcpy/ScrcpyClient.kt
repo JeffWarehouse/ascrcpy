@@ -31,6 +31,7 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
     private val displayPowerMutex = kotlinx.coroutines.sync.Mutex()
 
     private var scope: CoroutineScope? = null
+    private var udpSession: UdpSession? = null
     private var videoChannel: AdbChannel? = null
     private var audioChannel: AdbChannel? = null
     private var controlChannel: AdbChannel? = null
@@ -57,14 +58,17 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             adb.push(server, SERVER_PATH, 0x1A4)
             val scid = Random.nextInt(1, Int.MAX_VALUE)
             mutableState.value = ScrcpyState.StartingServer
+            val gateway = config.udpGatewayHost
+            val audio = config.audioEnabled && gateway == null
             val command = buildString {
                 append("CLASSPATH=$SERVER_PATH app_process / com.genymobile.scrcpy.Server $SERVER_VERSION ")
                 append("scid=${scid.toString(16).padStart(8, '0')} tunnel_forward=true ")
-                append("audio=${config.audioEnabled} ")
-                if (config.audioEnabled) append("audio_codec=aac audio_source=output ")
+                append("audio=$audio ")
+                if (audio) append("audio_codec=aac audio_source=output ")
                 append("video_codec=h264 max_size=${config.maxSize} ")
                 append("video_bit_rate=${config.videoBitRate} max_fps=${config.maxFps} ")
-                append("send_device_meta=false send_dummy_byte=false cleanup=false")
+                if (gateway != null) append("video_codec_options=i-frame-interval=1 ")
+                append("send_device_meta=false send_dummy_byte=${gateway != null} cleanup=false")
             }
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             serverJob = scope!!.launch {
@@ -91,16 +95,45 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             }
             mutableState.value = ScrcpyState.ConnectingStreams
             val socketName = "scrcpy_${scid.toString(16).padStart(8, '0')}"
-            videoChannel = openWithRetry("localabstract:$socketName")
-            if (config.audioEnabled) audioChannel = openWithRetry("localabstract:$socketName")
-            controlChannel = openWithRetry("localabstract:$socketName")
-            controller = ControlMessageWriter(checkNotNull(controlChannel))
+            val udp = if (gateway != null) {
+                // Only open control after the gateway has consumed the video dummy byte.
+                val session = UdpGatewayProbe.handshake(gateway, config.udpGatewayPort, socketName.removePrefix("scrcpy_")) {
+                    Log.i("UdpGateway", it)
+                }
+                if (generation != sessionGeneration) {
+                    session.close()
+                    return
+                }
+                udpSession = session
+                session
+            } else {
+                videoChannel = openWithRetry("localabstract:$socketName")
+                if (audio) audioChannel = openWithRetry("localabstract:$socketName")
+                null
+            }
+            val control = openWithRetry("localabstract:$socketName")
+            if (generation != sessionGeneration) {
+                control.close()
+                return
+            }
+            controlChannel = control
+            val writer = ControlMessageWriter(control)
+            controller = writer
+            val source = if (udp == null) {
+                TcpVideoSource(checkNotNull(videoChannel))
+            } else {
+                UdpVideoSource(udp) {
+                    Log.i("UdpGateway", "Requesting video reset")
+                    writer.resetVideo()
+                }
+            }
             videoJob = scope!!.launch {
                 val decoder = VideoStreamDecoder(
-                    checkNotNull(videoChannel),
+                    source,
                     currentSurface?.let(::AndroidVideoSurfaceTarget),
                     onVideoSize = { videoSize ->
                         if (generation == sessionGeneration) {
+                            if (udp != null) Log.i("UdpGateway", "IDR queued: $videoSize")
                             mutableState.value = ScrcpyState.Streaming(videoSize)
                         }
                     },
@@ -112,6 +145,7 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
                     }.onFailure {
                         if (generation == sessionGeneration && it !is kotlinx.coroutines.CancellationException) {
                             mutableState.value = ScrcpyState.Failed(it)
+                            if (udp != null) stopChannels()
                         }
                     }
                 } finally {
@@ -139,6 +173,7 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
             if (generation == sessionGeneration) {
                 stopChannels()
                 if (error !is CancellationException) {
+                    if (config.udpGatewayHost != null) Log.w("UdpGateway", "Startup failed: ${error.javaClass.simpleName}")
                     mutableState.value = ScrcpyState.Failed(error)
                 }
             }
@@ -188,6 +223,8 @@ class ScrcpyClient(private val adb: AdbClient) : Closeable {
     }
 
     private fun stopChannels() {
+        udpSession?.close()
+        udpSession = null
         videoJob?.cancel()
         videoJob = null
         videoDecoder = null

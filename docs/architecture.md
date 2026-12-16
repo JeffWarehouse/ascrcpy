@@ -113,7 +113,7 @@ Tailcat 连接由 `app` 的 `TailcatForwarder` 管理官方 Tailcat 进程。它
 | `VideoStreamDecoder` | 解析 codec/session/frame 元数据并驱动 `MediaCodec` |
 | `AudioStreamReader` / `AudioStreamDecoder` | 解析 AAC 音频包，通过 `MediaCodec` 解码并用 `AudioTrack` 播放 |
 | `ControlMessageWriter` | 序列化触摸、按键、文字输入、设置目标剪贴板和显示电源控制消息 |
-| `ScrcpyConfig` | 分辨率、视频码率、最大帧率及音频开关 |
+| `ScrcpyConfig` | 分辨率、视频码率、最大帧率、音频开关及可选 UDP 网关地址 |
 | `ScrcpyState` | 安装、启动、连接、播放、失败状态 |
 
 该模块只通过 `AdbClient` 与设备通信，不依赖默认 TCP 实现。
@@ -325,3 +325,12 @@ Compose 切换普通/全屏布局时可能短时间创建多个 `SurfaceView`；
 4. 增加断线重连、超时与显式 server 日志通道；
 5. 增加 device-message reader 和剪贴板同步；
 6. 用前台服务承载需要跨 Activity 生命周期的长会话。
+
+### UDP 视频网关（实验）
+
+`ScrcpyConfig.udpGatewayHost` 默认为 null，保留 TCP 原路径。应用开关不持久化，网络连接取目标主机，端口默认 41690。USB 或空地址不启用。系统需能直接向网关发送 UDP，内嵌 Tailcat 只负责 TCP。仅在受控 tailnet 使用，部署见 [gateway](../gateway/README.md)。
+
+1. 手机启动原版 server，关闭音频，开启 dummy byte。UdpGatewayProbe 发送 PROBE、HELLO（scid 和随机会话标识）。网关本机 adb connect 后建立 localabstract 转发，读取 dummy 才回 READY。手机打开控制逻辑流，沿用 ControlMessageWriter。
+2. 网关解析 h264 会话、配置和编码包，向首个已绑定端点发送 ASV1 分片。UdpVideoSource 核对来源、会话和长度，UdpReassembler 按帧号及块号去重、纠错、重排。每秒上报估算的原始丢包率。报文格式与限制见网关说明。
+3. TcpVideoSource 和 UdpVideoSource 实现 VideoSource。VideoStreamDecoder 复用 Surface 和 MediaCodec。UDP 只有在配置及 IDR 入队、执行 drain 后才上报尺寸进入 Streaming。该状态不证明屏幕已实际呈现。普通帧缺失、解码器丢参考或首帧超时后，丢弃依赖帧，每 900 ms 最多一次发 RESET_VIDEO，完整 IDR 可跳过旧缺口。
+4. 停止时关闭 UDP、控制与 shell。6 秒无有效包或 15 秒无完整帧时失败，网关通过视频 EOF 或超时释放专属 forward 并退出。被控端重启后需重新启动网关并重新投屏。

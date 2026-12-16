@@ -217,4 +217,6 @@
     <string name="notification_mirroring_title">正在投屏</string>
     <string name="notification_mirroring_text">已连接并在后台保持运行</string>
     <string name="notification_action_disconnect">断开</string>
+    <string name="udp_gateway_title">UDP 视频网关（实验）</string>
+    <string name="udp_gateway_hint">仅传视频，请先在连接主机启动网关（UDP 41690）。触控仍走 ADB。</string>
 </resources>

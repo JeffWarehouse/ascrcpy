@@ -212,6 +212,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     saveStreamSettings(form.value.streamSettings.copy(quality = quality))
   }
 
+  fun setUdpGatewayEnabled(enabled: Boolean) {
+    form.update { copy(streamSettings = streamSettings.copy(udpGatewayEnabled = enabled)) }
+  }
+
   fun setStreamAudioEnabled(enabled: Boolean) {
     saveStreamSettings(form.value.streamSettings.copy(audioEnabled = enabled))
   }
@@ -677,9 +681,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun detachSurface(value: Surface) = sessionController.detachSurface(value)
 
-  fun startMirroring() = sessionController.startMirroring(form.value.streamSettings.toScrcpyConfig())
+  private fun currentStreamConfig() = with(form.value) {
+    val gatewayHost = when (method) {
+      ConnectionMethod.TAILCAT, ConnectionMethod.TAILCAT_WIRELESS -> tailcatAddress
+      ConnectionMethod.USB -> ""
+      else -> host
+    }
+    streamSettings.toScrcpyConfig(gatewayHost)
+  }
 
-  private fun requestMirroring() = sessionController.requestMirroring(form.value.streamSettings.toScrcpyConfig())
+  fun startMirroring() = sessionController.startMirroring(currentStreamConfig())
+
+  private fun requestMirroring() = sessionController.requestMirroring(currentStreamConfig())
 
   private fun scheduleMirroring(delayMillis: Long = 0) = sessionController.scheduleMirroring(delayMillis)
 

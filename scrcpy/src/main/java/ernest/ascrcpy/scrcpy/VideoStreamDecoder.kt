@@ -4,8 +4,6 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.Surface
 import ernest.ascrcpy.adb.AdbChannel
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 
@@ -18,11 +16,18 @@ internal class AndroidVideoSurfaceTarget(val surface: Surface) : VideoSurfaceTar
 }
 
 internal class VideoStreamDecoder(
-    private val channel: AdbChannel,
+    private val source: VideoSource,
     initialSurface: VideoSurfaceTarget?,
     private val onVideoSize: (VideoSize) -> Unit,
     private val codecFactory: (VideoSize, VideoSurfaceTarget) -> VideoCodecHandle = ::createMediaCodecHandle,
 ) {
+    constructor(
+        channel: AdbChannel,
+        initialSurface: VideoSurfaceTarget?,
+        onVideoSize: (VideoSize) -> Unit,
+        codecFactory: (VideoSize, VideoSurfaceTarget) -> VideoCodecHandle = ::createMediaCodecHandle,
+    ) : this(TcpVideoSource(channel), initialSurface, onVideoSize, codecFactory)
+
     private val codecLock = Any()
     private var currentSurface: VideoSurfaceTarget? = initialSurface?.takeIf { it.isValid }
     private var decoder: VideoCodecHandle? = null
@@ -41,6 +46,7 @@ internal class VideoStreamDecoder(
                 val rebound = runCatching { codec.setOutputSurface(validSurface) }.isSuccess
                 if (!rebound) {
                     releaseDecoderLocked()
+                    source.lostReference()
                     if (configuredSize != null) {
                         rebuildDecoderLocked(configuredSize, validSurface)
                     } else {
@@ -54,30 +60,38 @@ internal class VideoStreamDecoder(
     }
 
     suspend fun run() {
-        val codecId = ByteBuffer.wrap(channel.readExactly(4)).order(ByteOrder.BIG_ENDIAN).int
-        if (codecId != CODEC_H264) error("Unsupported scrcpy video codec: 0x${codecId.toString(16)}")
         try {
             while (currentCoroutineContext().isActive) {
-                val header = channel.readExactly(12)
-                if ((header[0].toInt() and 0x80) != 0) {
-                    val data = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
-                    data.int
-                    val newSize = VideoSize(data.int, data.int)
-                    configure(newSize)
-                    onVideoSize(newSize)
-                    continue
+                when (val event = source.next()) {
+                    is VideoEvent.Size -> {
+                        configure(event.value)
+                        onVideoSize(event.value)
+                    }
+                    is VideoEvent.Packet -> {
+                        queue(event.bytes, event.flags)
+                        drain()
+                    }
+                    is VideoEvent.Frame -> decodeFrame(event.unit)
                 }
-                val data = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
-                val ptsAndFlags = data.long
-                val packetSize = data.int
-                require(packetSize in 1..MAX_PACKET_SIZE) { "Invalid video packet size: $packetSize" }
-                val packet = channel.readExactly(packetSize)
-                queue(packet, ptsAndFlags)
-                drain()
             }
         } finally {
             releaseDecoder()
         }
+    }
+
+    private fun decodeFrame(frame: AccessUnit) {
+        val accepted = synchronized(codecLock) {
+            if (frame.config != null) {
+                configure(frame.size)
+                queue(frame.config, FLAG_CONFIG)
+            }
+            if (decoder == null) return@synchronized false
+            queue(frame.data, frame.pts)
+            drain()
+            decoder != null
+        }
+        if (!accepted) source.lostReference()
+        else if (frame.config != null) onVideoSize(frame.size)
     }
 
     private fun configure(newSize: VideoSize) {
@@ -141,6 +155,7 @@ internal class VideoStreamDecoder(
             runCatching {
                 queueLocked(packet, ptsAndFlags)
             }.onFailure {
+                if (it is InputUnavailable && source is TcpVideoSource) return
                 releaseDecoderLocked()
                 needsReconfigure = true
             }
@@ -179,12 +194,10 @@ internal class VideoStreamDecoder(
     }
 
     private companion object {
-        const val CODEC_H264 = 0x68323634
         const val FLAG_CONFIG = 1L shl 62
         const val FLAG_KEY_FRAME = 1L shl 61
         const val PTS_MASK = FLAG_KEY_FRAME - 1
         const val INPUT_TIMEOUT_US = 10_000L
-        const val MAX_PACKET_SIZE = 16 * 1024 * 1024
     }
 }
 
@@ -194,6 +207,8 @@ internal interface VideoCodecHandle {
     fun drainOutput(render: Boolean)
     fun release()
 }
+
+private class InputUnavailable : Exception()
 
 private fun createMediaCodecHandle(size: VideoSize, target: VideoSurfaceTarget): VideoCodecHandle {
     val surface = (target as AndroidVideoSurfaceTarget).surface
@@ -211,7 +226,7 @@ private fun createMediaCodecHandle(size: VideoSize, target: VideoSurfaceTarget):
 
         override fun queueInput(packet: ByteArray, presentationTimeUs: Long, flags: Int, timeoutUs: Long) {
             val index = codec.dequeueInputBuffer(timeoutUs)
-            if (index < 0) return
+            if (index < 0) throw InputUnavailable()
             codec.getInputBuffer(index)!!.apply { clear(); put(packet) }
             codec.queueInputBuffer(index, 0, packet.size, presentationTimeUs, flags)
         }
@@ -229,15 +244,4 @@ private fun createMediaCodecHandle(size: VideoSize, target: VideoSurfaceTarget):
             codec.release()
         }
     }
-}
-
-private suspend fun AdbChannel.readExactly(length: Int): ByteArray {
-    val result = ByteArray(length)
-    var offset = 0
-    while (offset < length) {
-        val count = read(result, offset, length - offset)
-        if (count < 0) error("Unexpected end of scrcpy stream")
-        offset += count
-    }
-    return result
 }

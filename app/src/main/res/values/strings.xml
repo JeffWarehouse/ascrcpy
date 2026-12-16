@@ -217,4 +217,6 @@
     <string name="notification_mirroring_title">Screen mirroring active</string>
     <string name="notification_mirroring_text">Connected and running in the background</string>
     <string name="notification_action_disconnect">Disconnect</string>
+    <string name="udp_gateway_title">UDP video gateway (experimental)</string>
+    <string name="udp_gateway_hint">Video only. Start the gateway on the connection host (UDP 41690). Touch input stays on ADB.</string>
 </resources>

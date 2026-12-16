@@ -69,6 +69,8 @@ class ControlMessageWriter(private val channel: AdbChannel) {
         channel.write(message)
     }
 
+    internal suspend fun resetVideo() = channel.write(byteArrayOf(17))
+
     suspend fun setDisplayPower(on: Boolean) {
         channel.write(byteArrayOf(10, if (on) 1 else 0))
     }

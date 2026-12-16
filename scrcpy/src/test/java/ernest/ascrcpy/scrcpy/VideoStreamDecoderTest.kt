@@ -12,6 +12,29 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class VideoStreamDecoderTest {
+    @Test fun udpReportsStreamingOnlyAfterConfigAndKeyAreQueued(): Unit = runBlocking {
+        val size = VideoSize(2048, 930)
+        val codec = FakeCodecHandle()
+        var state: ScrcpyState = ScrcpyState.ConnectingStreams
+        var calls = 0
+        val source = object : VideoSource {
+            override suspend fun next(): VideoEvent {
+                if (calls++ == 0) {
+                    assertEquals(ScrcpyState.ConnectingStreams, state)
+                    return VideoEvent.Frame(AccessUnit(1, size, 50, byteArrayOf(1), byteArrayOf(2)))
+                }
+                error("end")
+            }
+        }
+        val decoder = VideoStreamDecoder(source, FakeSurface(), {
+            assertEquals(listOf(2, 0), codec.queuedFlags)
+            assertEquals(listOf(true), codec.drainedRenders)
+            state = ScrcpyState.Streaming(it)
+        }) { _, _ -> codec }
+        assertEquals("end", runCatching { decoder.run() }.exceptionOrNull()?.message)
+        assertEquals(ScrcpyState.Streaming(size), state)
+    }
+
     @Test fun detachStopsRenderingAndReattachRebindsWithoutRecreatingCodec(): Unit = runBlocking {
         val surface1 = FakeSurface()
         val surface2 = FakeSurface()

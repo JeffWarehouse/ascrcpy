@@ -52,3 +52,12 @@ scrcpy version; see `ScrcpyClient.SERVER_VERSION`.
 The visual language of the floating remote follows the Tencent WeUI design language. WeUI is an open
 source project maintained by the WeChat design team and is distributed under its own license; no
 WeUI source code, trademark, or product asset is copied into this repository.
+
+## Reed–Solomon erasure coding
+
+The Android receiver includes the decoding subset of [Backblaze JavaReedSolomon](https://github.com/Backblaze/JavaReedSolomon/tree/d3c481dc69471e0c47ff6f67f33d53bde941675e)
+under `scrcpy/src/main/java/com/backblaze/erasure`. The benchmark registry in CodingLoop is omitted.
+Copyright (c) 2015 Backblaze. [MIT license](licenses/JavaReedSolomon-LICENSE).
+
+The optional Node gateway uses [@subspace/reed-solomon-erasure.wasm 0.2.5](https://www.npmjs.com/package/@subspace/reed-solomon-erasure.wasm)
+(MIT, Copyright (c) 2019 Subspace Labs, license.txt in the npm package).

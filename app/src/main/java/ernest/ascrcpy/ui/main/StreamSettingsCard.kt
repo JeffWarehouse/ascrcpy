@@ -29,6 +29,7 @@ internal fun StreamSettingsCard(
   settings: StreamSettings,
   onQualityChange: (StreamQuality) -> Unit,
   onAudioChange: (Boolean) -> Unit,
+  onUdpGatewayChange: (Boolean) -> Unit,
 ) {
   Card(
     modifier = Modifier.fillMaxWidth(),
@@ -101,6 +102,25 @@ internal fun StreamSettingsCard(
           style = MaterialTheme.typography.bodyLarge,
         )
         Switch(checked = settings.audioEnabled, onCheckedChange = null)
+      }
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .toggleable(settings.udpGatewayEnabled, role = Role.Switch, onValueChange = onUdpGatewayChange),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(Modifier.weight(1f)) {
+          Text(stringResource(R.string.udp_gateway_title), style = MaterialTheme.typography.bodyLarge)
+          Text(
+            stringResource(R.string.udp_gateway_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(checked = settings.udpGatewayEnabled, onCheckedChange = null)
       }
     }
   }

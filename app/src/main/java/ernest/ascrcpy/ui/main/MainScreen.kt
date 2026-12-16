@@ -158,6 +158,7 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     onOrientationModeChange = viewModel::setOrientationMode,
     onStreamQualityChange = viewModel::setStreamQuality,
     onStreamAudioChange = viewModel::setStreamAudioEnabled,
+    onUdpGatewayChange = viewModel::setUdpGatewayEnabled,
     onSendText = viewModel::sendText,
     onPasteClipboard = viewModel::pasteClipboardText,
     onClearRemoteInput = viewModel::clearRemoteInput,
@@ -206,6 +207,7 @@ internal fun MainScreen(
   onAllowInAppRotationChange: (Boolean) -> Unit = {},
   onStreamQualityChange: (StreamQuality) -> Unit = {},
   onStreamAudioChange: (Boolean) -> Unit = {},
+  onUdpGatewayChange: (Boolean) -> Unit = {},
   onSendText: (String) -> Unit = {},
   onPasteClipboard: (String) -> Unit = {},
   onClearRemoteInput: () -> Unit = {},
@@ -253,6 +255,7 @@ internal fun MainScreen(
       onOrientationModeChange = onOrientationModeChange,
       onStreamQualityChange = onStreamQualityChange,
       onStreamAudioChange = onStreamAudioChange,
+      onUdpGatewayChange = onUdpGatewayChange,
       previewControls = {
         FloatingRemote(onKey, { fullscreen = true }, state.displayPower, onToggleDisplayPower,
           { showTextInputDialog = true }, { showDevicePicker = true }, remoteState, Modifier.fillMaxSize())
@@ -344,6 +347,7 @@ private fun NormalScreen(
   onOrientationModeChange: (OrientationMode) -> Unit,
   onStreamQualityChange: (StreamQuality) -> Unit,
   onStreamAudioChange: (Boolean) -> Unit,
+  onUdpGatewayChange: (Boolean) -> Unit,
   previewControls: @Composable () -> Unit,
 ) {
   Scaffold(modifier.fillMaxSize()) { padding ->
@@ -590,7 +594,7 @@ private fun NormalScreen(
           }
         }
       }
-      StreamSettingsCard(state.streamSettings, onStreamQualityChange, onStreamAudioChange)
+      StreamSettingsCard(state.streamSettings, onStreamQualityChange, onStreamAudioChange, onUdpGatewayChange)
       if (state.console.isNotBlank()) {
         Card(Modifier.fillMaxWidth()) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
