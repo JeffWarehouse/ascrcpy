@@ -56,6 +56,42 @@ class UdpVideoSourceTest {
         }
     }
 
+    @Test fun silentSyncedStreamRequestsIdrAndRecoversAfterOldTimeout(): Unit = runBlocking {
+        val loop = InetAddress.getByName("127.0.0.1")
+        DatagramSocket(0, loop).use { gateway ->
+            DatagramSocket(0, loop).use { client ->
+                client.connect(loop, gateway.localPort)
+                var now = 0L
+                val meter = VideoMeter(true, now)
+                val source = UdpVideoSource(UdpSession(client, token, key), meter, { now }) {
+                    sendAll(gateway, client.localPort, idrPackets(2, 7, 2048, 930).take(2))
+                }
+                sendAll(gateway, client.localPort, idrPackets(0, 0, 2048, 930).take(2))
+                assertEquals(0, (source.next() as VideoEvent.Frame).unit.number)
+                now = 6500
+                val recovered = kotlinx.coroutines.withTimeout(2000) { source.next() as VideoEvent.Frame }
+                assertEquals(2, recovered.unit.number)
+                assertEquals(1, meter.resets)
+            }
+        }
+    }
+
+    @Test fun permanentSilenceStillFailsAfterRecoveryWindow(): Unit = runBlocking {
+        val loop = InetAddress.getByName("127.0.0.1")
+        DatagramSocket(0, loop).use { gateway ->
+            DatagramSocket(0, loop).use { client ->
+                client.connect(loop, gateway.localPort)
+                var now = 0L
+                val source = UdpVideoSource(UdpSession(client, token, key), clockMs = { now }) {
+                    now += 6000
+                }
+                now = 2000
+                val failure = runCatching { kotlinx.coroutines.withTimeout(2000) { source.next() } }.exceptionOrNull()
+                assertEquals("UDP video timeout", failure?.message)
+            }
+        }
+    }
+
     @Test fun idleReportSendsZeroLossAndNormalLossTracksSpanAcrossWindows(): Unit = runBlocking {
         DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { gateway ->
             val client = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))

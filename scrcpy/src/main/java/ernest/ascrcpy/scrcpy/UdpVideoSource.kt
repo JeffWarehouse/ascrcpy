@@ -21,6 +21,7 @@ internal class UdpVideoSource(
     private val session: UdpSession,
     private val meter: VideoMeter = VideoMeter(true),
     private val clockMs: () -> Long = ::monotonicMs,
+    private val trace: (String) -> Unit = {},
     private val reset: suspend () -> Unit,
 ) : VideoSource {
     private val packet = DatagramPacket(ByteArray(1201), 1201)
@@ -28,6 +29,7 @@ internal class UdpVideoSource(
     private val buffer = UdpReassembler(session.token, lastPacket)
     private var lastFrame = lastPacket
     private var reportTime = lastPacket
+    private var recoveryStarted: Long? = null
     private var base: Int? = null
     private var span = 0
     private val received = mutableSetOf<Int>()
@@ -102,6 +104,7 @@ internal class UdpVideoSource(
                 if (!mode.compareAndSet(Mode.DRAIN, Mode.LIVE)) continue
                 lastPacket = clockMs()
                 lastFrame = lastPacket
+                recoveryStarted = null
                 reportTime = lastPacket
                 base = null
                 span = 0
@@ -111,7 +114,16 @@ internal class UdpVideoSource(
             }
             val now = clockMs()
             if (invalidated.getAndSet(false)) buffer.loseSync(now)
-            check(now - lastPacket < 6000) { "UDP video timeout" }
+            // A completely silent stream has no later sequence number to reveal the gap.
+            // Do not tear down audio/control just because the reader was descheduled.
+            if (live && now - lastPacket >= 2000 && recoveryStarted == null) {
+                trace("no valid UDP packet for ${now - lastPacket}ms; requesting fresh IDR")
+                recoveryStarted = now
+                buffer.loseSync(now)
+            }
+            val recovery = recoveryStarted
+            check(!live || recovery == null || now - recovery < 6000) { "UDP video timeout" }
+            check(live || now - lastPacket < 120000) { "UDP background timeout" }
             check(!live || now - lastFrame < 15000) { "UDP keyframe recovery timeout" }
             if (now - reportTime >= 1000) {
                 val loss = if (span == 0) 0 else 10000 * (span - received.size).coerceAtLeast(0) / span
@@ -141,6 +153,8 @@ internal class UdpVideoSource(
             }
             val arrival = clockMs()
             buffer.accept(packet.data, packet.length, arrival, assemble = live)?.let {
+                if (recoveryStarted != null) trace("UDP packets resumed after ${arrival - lastPacket}ms")
+                recoveryStarted = null
                 lastPacket = arrival
                 record(it)
             }

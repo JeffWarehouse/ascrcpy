@@ -17,8 +17,11 @@ class ScrcpyAudioRoutingTest {
     @Test fun tcpVideoAudioControl() = verify(udp = false, audio = true)
     @Test fun tcpVideoControl() = verify(udp = false, audio = false)
 
-    private fun verify(udp: Boolean, audio: Boolean): Unit = runBlocking {
-        val adb = RecordingAdb(udp)
+    @Test fun udpAudioEofKeepsControlAndServerAlive() = verify(udp = true, audio = true, audioEof = true)
+
+    private fun verify(udp: Boolean, audio: Boolean, audioEof: Boolean = false): Unit = runBlocking {
+        val adb = RecordingAdb(udp, audioEof)
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
         val address = InetAddress.getByName("127.0.0.1")
         DatagramSocket(0, address).use { gateway ->
             gateway.soTimeout = 5000
@@ -35,7 +38,10 @@ class ScrcpyAudioRoutingTest {
                     gateway.send(packet)
                 }
             }
-            ScrcpyClient(adb) { if (it.startsWith("READY")) adb.ready = true }.use { client ->
+            ScrcpyClient(adb) {
+                events.add(it)
+                if (it.startsWith("READY")) adb.ready = true
+            }.use { client ->
                 client.start(byteArrayOf().inputStream(), null, ScrcpyConfig(
                     audioEnabled = audio,
                     udpGatewayHost = if (udp) address.hostAddress else null,
@@ -49,6 +55,14 @@ class ScrcpyAudioRoutingTest {
                 val id = command.substringAfter("scid=").substringBefore(' ')
                 val roles = listOfNotNull(if (!udp) "video" else null, if (audio) "audio" else null, "control")
                 assertEquals(roles.size, adb.channels.size)
+                if (audioEof) {
+                    withTimeout(2000) { while (!adb.channels.first().closed) delay(5) }
+                    assertTrue(events.contains("audio: AAC header received"))
+                    assertTrue(events.contains("audio failed: EOFException"))
+                    assertFalse(adb.shellChannel.closed)
+                    assertFalse(adb.channels.last().closed)
+                    assertEquals(ScrcpyState.ConnectingStreams, client.state.value)
+                }
                 client.injectKey(0, 4)
                 adb.channels.zip(roles).forEach { (channel, role) ->
                     assertEquals("localabstract:scrcpy_$id", channel.service)
@@ -65,7 +79,7 @@ class ScrcpyAudioRoutingTest {
         }
     }
 
-    private class Channel(val service: String, val afterReady: Boolean, private var header: ByteArray? = null) : AdbChannel {
+    private class Channel(val service: String, val afterReady: Boolean, private var header: ByteArray? = null, val eof: Boolean = false) : AdbChannel {
         val readLength = CompletableDeferred<Int>()
         var written = false
         @Volatile var closed = false
@@ -77,13 +91,15 @@ class ScrcpyAudioRoutingTest {
                 return it.size
             }
             readLength.complete(length)
+            if (eof) return -1
             awaitCancellation()
         }
         override suspend fun write(buffer: ByteArray, offset: Int, length: Int) { written = true }
         override fun close() { closed = true }
     }
 
-    private class RecordingAdb(private val udp: Boolean) : AdbClient {
+    private class RecordingAdb(private val udp: Boolean, private val audioEof: Boolean) : AdbClient {
+        val shellChannel = Channel("shell", false)
         val channels = mutableListOf<Channel>()
         val command = CompletableDeferred<String>()
         var ready = false
@@ -91,10 +107,10 @@ class ScrcpyAudioRoutingTest {
         override suspend fun open(service: String): AdbChannel {
             if (service.startsWith("shell:")) {
                 command.complete(service)
-                return Channel(service, false)
+                return shellChannel
             }
             val codec = if (!udp && channels.isEmpty()) "h264" else "\u0000aac"
-            return Channel(service, ready, codec.toByteArray()).also { channels.add(it) }
+            return Channel(service, ready, codec.toByteArray(), audioEof && channels.isEmpty()).also { channels.add(it) }
         }
         override suspend fun connect(endpoint: AdbEndpoint): AdbDevice = error("unused")
         override suspend fun disconnect() = Unit

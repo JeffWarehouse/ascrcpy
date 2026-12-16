@@ -220,6 +220,11 @@ scrcpy-server 4.0 按视频、音频、控制的顺序接受连接。`ScrcpyConf
 `AudioSpecificConfig` 用作 `MediaCodec` 的 `csd-0`。解码器输入为 `audio/mp4a-latm`、48 kHz、
 双声道。`AudioTrack` 以流式模式播放 PCM，采样率、声道和编码来自解码器输出格式。
 
+UDP 视频模式下，音频仍走 ADB。独立协程读取 AAC，队列只保留最近 5 包。
+按远端 PTS 和本地单调到达时间估算相对延迟，解码前和 PCM 输出前跳过落后至少 150 ms 的音频。
+用已写帧数与播放头估计积压，达到 120 ms，或积压至少 40 ms 且总估算延迟达到 180 ms 时清空播放队列。
+单次 PCM 写入等待上限约 45 ms。TCP 视频模式沿用原播放流程。
+
 音频采集需要目标端 Android 11 或以上。目标端返回 codec ID `0` 时结束音频任务并保留投屏，
 音频解码或播放的异常也由音频任务单独处理。停止会话会关闭音频通道并释放解码器和播放器。
 
@@ -335,4 +340,4 @@ Compose 切换普通/全屏布局时可能短时间创建多个 `SurfaceView`；
 1. 手机启动原版 server，按 audioEnabled 决定是否启用 AAC 输出音频，开启 dummy byte。UdpGatewayProbe 发送 PROBE、HELLO（scid 和随机会话标识）。网关本机 adb connect 后建立 localabstract 转发，读取 dummy 才回 READY。手机收到 READY 后，若启用音频，先打开 ADB 音频通道并沿用 AudioStreamDecoder。随后打开控制通道，沿用 ControlMessageWriter。关闭音频时直接打开控制通道。
 2. 网关解析 h264 会话、配置和编码包，向首个已绑定端点发送 ASV1 分片。UdpVideoSource 核对来源、会话和长度，UdpReassembler 按帧号及块号去重、纠错、重排。每秒上报估算的原始丢包率。报文格式与限制见网关说明。
 3. TcpVideoSource 和 UdpVideoSource 实现 VideoSource。VideoStreamDecoder 复用 Surface 和 MediaCodec。UDP 首次在配置及 IDR 入队、执行 drain 后进入 Streaming。已同步后收到新尺寸 IDR 的首片就更新 Streaming.videoSize，统计条与触控共用该尺寸。该状态不证明屏幕已实际呈现。普通帧缺失、解码器丢参考或首帧超时后，丢弃依赖帧，按 900、1800、3600 ms 退避重试 RESET_VIDEO，恢复同步后重置退避，完整 IDR 可跳过旧缺口。
-4. 停止时关闭 UDP、控制与 shell。6 秒无有效包或前台 15 秒无完整帧时失败，网关通过视频 EOF 或超时释放专属 forward 并退出。被控端重启后需重新启动网关并重新投屏。
+4. 停止时关闭 UDP、控制与 shell。前台连续 2 秒无有效包时主动请求 RESET_VIDEO，尝试恢复后仍连续 6 秒无有效包、前台 15 秒无完整帧或后台 120 秒无有效包时失败，网关通过视频 EOF 或超时释放专属 forward 并退出。被控端重启后需重新启动网关并重新投屏。

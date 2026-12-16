@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -88,6 +89,9 @@ class ScrcpyClient internal constructor(
                 if (gateway != null) append("video_codec_options=i-frame-interval=1 ")
                 append("send_device_meta=false send_dummy_byte=${gateway != null} cleanup=false")
             }
+            fun trace(message: String) {
+                if (gateway != null && generation == sessionGeneration) gatewayLog(message)
+            }
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             serverJob = scope!!.launch {
                 var channel: AdbChannel? = null
@@ -100,12 +104,16 @@ class ScrcpyClient internal constructor(
                     serverChannel = channel
                     drainServerOutput(channel)
                     if (generation == sessionGeneration && currentCoroutineContext().isActive) {
-                        mutableState.value = ScrcpyState.Failed(IllegalStateException("scrcpy server exited"))
+                        trace("server shell EOF")
+                        failUnlessStopped(IllegalStateException("scrcpy server exited"))
                     }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    if (generation == sessionGeneration) mutableState.value = ScrcpyState.Failed(error)
+                    if (generation == sessionGeneration && currentCoroutineContext().isActive) {
+                        trace("server shell failed: ${error.javaClass.simpleName}")
+                        failUnlessStopped(error)
+                    }
                 } finally {
                     channel?.close()
                     if (serverChannel === channel) serverChannel = null
@@ -143,14 +151,15 @@ class ScrcpyClient internal constructor(
                 return
             }
             controlChannel = control
+            trace("control connected audio=$audio")
             val writer = ControlMessageWriter(control)
             controller = writer
             val meter = VideoMeter(udp != null)
             val source = if (udp == null) {
                 TcpVideoSource(checkNotNull(videoChannel))
             } else {
-                UdpVideoSource(udp, meter) {
-                    Log.i("UdpGateway", "Requesting video reset")
+                UdpVideoSource(udp, meter, trace = ::trace) {
+                    trace("Requesting video reset")
                     writer.resetVideo()
                 }
             }
@@ -160,8 +169,11 @@ class ScrcpyClient internal constructor(
                     initialSurface = null,
                     onVideoSize = { videoSize ->
                         if (generation == sessionGeneration) {
-                            if (udp != null) Log.i("UdpGateway", "IDR queued: $videoSize")
-                            mutableState.value = ScrcpyState.Streaming(videoSize, meter.stats)
+                            trace("video size: $videoSize")
+                            mutableState.update { state ->
+                                if (state is ScrcpyState.Failed || state is ScrcpyState.Idle) state
+                                else ScrcpyState.Streaming(videoSize, meter.stats)
+                            }
                         }
                     },
                 )
@@ -183,7 +195,12 @@ class ScrcpyClient internal constructor(
                         decoder.run()
                     }.onFailure {
                         if (generation == sessionGeneration && it !is kotlinx.coroutines.CancellationException) {
-                            mutableState.value = ScrcpyState.Failed(it)
+                            val reason = when (it.message) {
+                                "UDP video timeout", "UDP keyframe recovery timeout", "UDP background timeout" -> it.message
+                                else -> it.javaClass.simpleName
+                            }
+                            trace("video failed: $reason; closing channels")
+                            failUnlessStopped(it)
                             if (udp != null) stopChannels()
                         }
                     }
@@ -197,14 +214,16 @@ class ScrcpyClient internal constructor(
             audioChannel?.let { channel ->
                 audioJob = scope!!.launch {
                     try {
-                        AudioStreamDecoder(channel).run()
+                        AudioStreamDecoder(channel, lowLatency = udp != null) { trace("audio: $it") }.run()
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
                         if (generation == sessionGeneration && currentCoroutineContext().isActive) {
-                            Log.w("ScrcpyAudio", "Audio forwarding stopped (${error.javaClass.simpleName})")
+                            if (udp != null) trace("audio failed: ${error.javaClass.simpleName}")
+                            else Log.w("ScrcpyAudio", "Audio forwarding stopped (${error.javaClass.simpleName})")
                         }
                     } finally {
+                        trace("audio job ending; closing audio channel")
                         channel.close()
                     }
                 }
@@ -260,6 +279,13 @@ class ScrcpyClient internal constructor(
         sessionGeneration++
         stopChannels()
         mutableState.value = ScrcpyState.Idle
+    }
+
+    // A later UDP timeout must not mask a server exit, or vice versa.
+    private fun failUnlessStopped(error: Throwable) {
+        mutableState.update { state ->
+            if (state is ScrcpyState.Failed || state is ScrcpyState.Idle) state else ScrcpyState.Failed(error)
+        }
     }
 
     private fun stopChannels() {
