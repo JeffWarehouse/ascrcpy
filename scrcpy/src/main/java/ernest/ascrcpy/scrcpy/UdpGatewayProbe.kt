@@ -68,7 +68,7 @@ internal object UdpGatewayProbe {
                 fun percentile(p: Int) = rtt.getOrNull(rtt.size * p / 100)
                 log("echo=${rtt.size}/100 (${rtt.size}%) RTTms p50=${percentile(50)} " +
                     "p95=${percentile(95)} max=${rtt.lastOrNull()} gaps=${sent.indices.filterNot(replies::containsKey)}")
-                repeat(40) {
+                repeat(200) {
                     currentCoroutineContext().ensureActive()
                     send("HELLO $id $key")
                     if (receive(System.nanoTime() + 150_000_000L) == "READY $key") {
