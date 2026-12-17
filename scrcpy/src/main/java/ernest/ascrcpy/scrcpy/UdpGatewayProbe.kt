@@ -3,6 +3,7 @@ package ernest.ascrcpy.scrcpy
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
+import java.net.PortUnreachableException
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,6 +38,10 @@ internal object UdpGatewayProbe {
                         String(buffer, 0, packet.length, Charsets.US_ASCII)
                     } catch (_: SocketTimeoutException) {
                         null
+                    } catch (error: PortUnreachableException) {
+                        throw PortUnreachableException("UDP gateway unreachable at $host:$port (ICMP Port Unreachable)").apply {
+                            initCause(error)
+                        }
                     }
                 }
 

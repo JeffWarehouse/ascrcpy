@@ -13,8 +13,7 @@ enum class StreamQuality(val preferenceValue: String, internal val config: Scrcp
 data class StreamSettings(
   val quality: StreamQuality = StreamQuality.CLEAR,
   val audioEnabled: Boolean = ScrcpyConfig().audioEnabled,
-  // Deliberately excluded from preferences.
-  val udpGatewayEnabled: Boolean = false,
+  val udpGatewayEnabled: Boolean = true,
 ) {
   internal fun toScrcpyConfig(host: String = ""): ScrcpyConfig = quality.config.copy(
     audioEnabled = audioEnabled,
@@ -29,6 +28,7 @@ internal class StreamSettingsStore(private val preferences: SharedPreferences) {
     return StreamSettings(
       quality = StreamQuality.entries.firstOrNull { it.preferenceValue == savedQuality } ?: defaults.quality,
       audioEnabled = preferences.getBoolean(AUDIO_ENABLED_KEY, defaults.audioEnabled),
+      udpGatewayEnabled = preferences.getBoolean(UDP_GATEWAY_ENABLED_KEY, defaults.udpGatewayEnabled),
     )
   }
 
@@ -36,11 +36,13 @@ internal class StreamSettingsStore(private val preferences: SharedPreferences) {
     preferences.edit()
       .putString(QUALITY_KEY, settings.quality.preferenceValue)
       .putBoolean(AUDIO_ENABLED_KEY, settings.audioEnabled)
+      .putBoolean(UDP_GATEWAY_ENABLED_KEY, settings.udpGatewayEnabled)
       .apply()
   }
 
   private companion object {
     const val QUALITY_KEY = "stream_quality_v1"
     const val AUDIO_ENABLED_KEY = "stream_audio_enabled_v1"
+    const val UDP_GATEWAY_ENABLED_KEY = "stream_udp_gateway_enabled_v1"
   }
 }

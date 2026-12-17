@@ -28,6 +28,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -351,31 +352,52 @@ private fun NormalScreen(
   onUdpGatewayChange: (Boolean) -> Unit,
   previewControls: @Composable () -> Unit,
 ) {
-  Scaffold(modifier.fillMaxSize()) { padding ->
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    containerColor = MaterialTheme.colorScheme.background,
+  ) { padding ->
     Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
-      .padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      .padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+      Column(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        Text(stringResource(R.string.app_tagline), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+          stringResource(R.string.app_tagline),
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
       Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
-          containerColor = MaterialTheme.colorScheme.surface,
+          containerColor = MaterialTheme.colorScheme.surfaceVariant,
           contentColor = MaterialTheme.colorScheme.onSurface,
         ),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
       ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(stringResource(R.string.preview_controls_title), style = MaterialTheme.typography.titleMedium)
-          Text(stringResource(R.string.preview_controls_description), style = MaterialTheme.typography.bodyMedium)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(
+            stringResource(R.string.preview_controls_title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            stringResource(R.string.preview_controls_description),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
       }
       Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
           containerColor = MaterialTheme.colorScheme.surface,
           contentColor = MaterialTheme.colorScheme.onSurface,
         ),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
       ) {
         val canChangeAutoRotation = state.orientationMode == OrientationMode.FOLLOW_SYSTEM
         Row(
@@ -393,13 +415,13 @@ private fun NormalScreen(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(R.string.in_app_rotation_title), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.in_app_rotation_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
             Text(
               stringResource(
                 if (canChangeAutoRotation) R.string.in_app_rotation_description
                 else R.string.in_app_rotation_locked_description,
               ),
-              style = MaterialTheme.typography.bodyMedium,
+              style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
@@ -410,51 +432,105 @@ private fun NormalScreen(
           )
         }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(stringResource(R.string.orientation_mode_title), style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(stringResource(R.string.orientation_mode_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
           FlowRow(
             modifier = Modifier.fillMaxWidth().selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             OrientationMode.entries.forEach { mode ->
               val selected = state.orientationMode == mode
-              Row(
+              Surface(
                 modifier = Modifier
-                  .heightIn(min = 48.dp)
+                  .heightIn(min = 44.dp)
+                  .clip(MaterialTheme.shapes.medium)
                   .selectable(selected, role = Role.RadioButton, onClick = { onOrientationModeChange(mode) }),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                shape = MaterialTheme.shapes.medium,
+                color = if (selected) {
+                  MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                } else {
+                  MaterialTheme.colorScheme.surfaceVariant
+                },
+                border = BorderStroke(
+                  width = if (selected) 1.5.dp else 0.5.dp,
+                  color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
               ) {
-                RadioButton(selected = selected, onClick = null)
-                Text(
-                  stringResource(when (mode) {
-                    OrientationMode.FOLLOW_SYSTEM -> R.string.orientation_follow_system
-                    OrientationMode.LOCK_PORTRAIT -> R.string.orientation_lock_portrait
-                    OrientationMode.LOCK_LANDSCAPE -> R.string.orientation_lock_landscape
-                  }),
-                  style = MaterialTheme.typography.bodyLarge,
-                )
+                Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+                  Text(
+                    stringResource(when (mode) {
+                      OrientationMode.FOLLOW_SYSTEM -> R.string.orientation_follow_system
+                      OrientationMode.LOCK_PORTRAIT -> R.string.orientation_lock_portrait
+                      OrientationMode.LOCK_LANDSCAPE -> R.string.orientation_lock_landscape
+                    }),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                  )
+                }
               }
             }
           }
         }
       }
-      Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-          Text(stringResource(R.string.adb_device), style = MaterialTheme.typography.titleLarge)
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+          containerColor = MaterialTheme.colorScheme.surface,
+          contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+      ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+          Text(stringResource(R.string.adb_device), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
           if (!state.connected) {
-            ConnectionMethod.entries.forEach { method ->
-              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()
-                .clickable(enabled = !state.busy) { onMethodChange(method) }) {
-                RadioButton(selected = state.method == method, onClick = { onMethodChange(method) }, enabled = !state.busy)
-                Text(stringResource(when (method) {
-                  ConnectionMethod.TCP -> R.string.method_tcp
-                  ConnectionMethod.TAILCAT -> R.string.method_tailcat
-                  ConnectionMethod.TAILCAT_WIRELESS -> R.string.method_tailcat_wireless
-                  ConnectionMethod.WIRELESS_CODE -> R.string.method_wireless_code
-                  ConnectionMethod.WIRELESS_QR -> R.string.method_wireless_qr
-                  ConnectionMethod.USB -> R.string.method_usb
-                }))
+            FlowRow(
+              modifier = Modifier.fillMaxWidth().selectableGroup(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              ConnectionMethod.entries.forEach { method ->
+                val selected = state.method == method
+                Surface(
+                  modifier = Modifier
+                    .heightIn(min = 42.dp)
+                    .clip(MaterialTheme.shapes.medium)
+                    .selectable(
+                      selected = selected,
+                      enabled = !state.busy,
+                      role = Role.RadioButton,
+                      onClick = { onMethodChange(method) },
+                    ),
+                  shape = MaterialTheme.shapes.medium,
+                  color = if (selected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                  } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                  },
+                  border = BorderStroke(
+                    width = if (selected) 1.5.dp else 0.5.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                  ),
+                ) {
+                  Box(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                      stringResource(when (method) {
+                        ConnectionMethod.TCP -> R.string.method_tcp
+                        ConnectionMethod.TAILCAT -> R.string.method_tailcat
+                        ConnectionMethod.TAILCAT_WIRELESS -> R.string.method_tailcat_wireless
+                        ConnectionMethod.WIRELESS_CODE -> R.string.method_wireless_code
+                        ConnectionMethod.WIRELESS_QR -> R.string.method_wireless_qr
+                        ConnectionMethod.USB -> R.string.method_usb
+                      }),
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                      color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                }
               }
             }
           }
@@ -500,8 +576,15 @@ private fun NormalScreen(
           if (state.method == ConnectionMethod.TCP && !state.connected) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
               HostHistoryField(state, onHostChange, onDeleteHost, Modifier.fillMaxWidth())
-              OutlinedTextField(state.port, onPortChange, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.port)) },
-                singleLine = true, enabled = !state.busy && !state.connected)
+              OutlinedTextField(
+                state.port,
+                onPortChange,
+                Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.port)) },
+                shape = MaterialTheme.shapes.medium,
+                singleLine = true,
+                enabled = !state.busy && !state.connected,
+              )
             }
           }
           if (state.method == ConnectionMethod.WIRELESS_CODE && !state.connected &&
@@ -581,10 +664,19 @@ private fun NormalScreen(
         }
       }
       if (state.connected) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(
+          modifier = Modifier.fillMaxWidth(),
+          shape = MaterialTheme.shapes.large,
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+          ),
+          border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        ) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-              Text(stringResource(R.string.remote_display), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+              Text(stringResource(R.string.remote_display), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
               if (state.scrcpyState !is ScrcpyState.Idle) OutlinedButton(onStopMirroring, shape = MaterialTheme.shapes.small, modifier = Modifier.width(IntrinsicSize.Max)) { Text(stringResource(R.string.stop), maxLines = 1, softWrap = false) }
             }
             Box(Modifier.fillMaxWidth().height(420.dp).clip(MaterialTheme.shapes.medium).background(Color.Black)) {
@@ -592,16 +684,37 @@ private fun NormalScreen(
               VideoStatsLabel(state.scrcpyState)
               previewControls()
             }
-            Text(scrcpyStatus(state.scrcpyState), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(scrcpyStatus(state.scrcpyState), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
         }
       }
       StreamSettingsCard(state.streamSettings, onStreamQualityChange, onStreamAudioChange, onUdpGatewayChange)
       if (state.console.isNotBlank()) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(
+          modifier = Modifier.fillMaxWidth(),
+          shape = MaterialTheme.shapes.large,
+          colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+          ),
+          border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+          elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        ) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.session_log), style = MaterialTheme.typography.titleMedium)
-            Text(state.console, fontFamily = FontFamily.Monospace)
+            Text(stringResource(R.string.session_log), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = MaterialTheme.shapes.medium,
+              color = MaterialTheme.colorScheme.surfaceVariant,
+              border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+              Text(
+                state.console,
+                modifier = Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+              )
+            }
           }
         }
       }
@@ -617,20 +730,32 @@ private fun ConnectionHistoryList(
   onDelete: (String) -> Unit,
 ) {
   if (entries.isEmpty()) return
-  Text(stringResource(R.string.connection_history), style = MaterialTheme.typography.titleMedium)
-  entries.forEach { entry ->
-    Row(
-      Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .clickable(enabled = enabled) { onSelect(entry.key) },
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Text(entry.summary, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-      val deleteDescription = stringResource(R.string.delete_connection_history, entry.summary)
-      IconButton(
-        onClick = { onDelete(entry.key) },
-        enabled = enabled,
-        modifier = Modifier.size(40.dp).semantics { contentDescription = deleteDescription },
-      ) { DeleteIcon() }
+  Text(stringResource(R.string.connection_history), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    entries.forEach { entry ->
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .clip(MaterialTheme.shapes.medium)
+          .clickable(enabled = enabled) { onSelect(entry.key) },
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(entry.summary, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+          val deleteDescription = stringResource(R.string.delete_connection_history, entry.summary)
+          IconButton(
+            onClick = { onDelete(entry.key) },
+            enabled = enabled,
+            modifier = Modifier.size(40.dp).semantics { contentDescription = deleteDescription },
+          ) { DeleteIcon() }
+        }
+      }
     }
   }
 }
@@ -654,6 +779,7 @@ private fun HostHistoryField(
         if (it.isFocused) dismissed = false
       },
       label = { Text(stringResource(R.string.ip_address_or_host)) },
+      shape = MaterialTheme.shapes.medium,
       singleLine = true,
       enabled = !state.busy && !state.connected,
     )
