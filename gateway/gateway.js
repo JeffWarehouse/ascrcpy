@@ -16,12 +16,13 @@ function adb(...args) {
 
 function serve(rs) {
   const udp = require('dgram').createSocket('udp4')
-  let session, local, stream, ready = false, closed = false, last = Date.now()
+  let session, local, stream, openTimer, ready = false, closed = false, last = Date.now()
   let seq = 0, frames = 0, keys = 0, dropped = 0, limit = 4000 // bytes/ms, 32 Mbps
   let queue = [], budget = 0, previous = performance.now()
   function finish(reason) {
     if (closed) return
     closed = true
+    clearTimeout(openTimer)
     stream?.destroy()
     udp.close()
     clearInterval(timer)
@@ -90,8 +91,8 @@ function serve(rs) {
       console.log('forward', local, 'attempt', attempt)
       connectVideo()
     } catch {
-      if (attempt >= 6) return finish('adb unavailable')
-      setTimeout(() => open(attempt + 1), 350)
+      if (Date.now() - session.startedAt >= 25000) return finish('adb unavailable')
+      openTimer = setTimeout(() => open(attempt + 1), 500)
     }
   }
   udp.on('message', (msg, from) => {
@@ -101,11 +102,12 @@ function serve(rs) {
     const hello = /^HELLO ([0-7][0-9a-f]{7}) ([0-9a-f]{32})$/.exec(text)
     if (!session) {
       if (!hello) return
-      session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port}
+      session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port, startedAt: Date.now()}
       last = Date.now()
       open()
       return
     }
+    if (!ready && hello && (hello[1] !== session.id || hello[2] !== session.key)) return finish('superseded')
     if (from.port !== session.port) return
     if (hello && hello[1] === session.id && hello[2] === session.key) {
       if (ready) sendReady()
