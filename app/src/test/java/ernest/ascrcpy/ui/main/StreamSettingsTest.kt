@@ -8,13 +8,18 @@ import org.junit.Test
 
 class StreamSettingsTest {
   @Test
-  fun gatewayIsOptInAndNeverRestoredFromPreferences() {
-    val settings = StreamSettings(udpGatewayEnabled = true)
-    val store = StreamSettingsStore(TestPreferences())
-    store.save(settings)
+  fun gatewayDefaultsToEnabledAndPersistsPreferenceChanges() {
+    val preferences = TestPreferences()
+    val store = StreamSettingsStore(preferences)
+    assertEquals(ScrcpyConfig(udpGatewayHost = "localhost"), store.load().toScrcpyConfig("localhost"))
+    assertEquals(ScrcpyConfig(), store.load().toScrcpyConfig(""))
+
+    store.save(StreamSettings(udpGatewayEnabled = false))
+    assertFalse(store.load().udpGatewayEnabled)
     assertEquals(ScrcpyConfig(), store.load().toScrcpyConfig("localhost"))
-    assertEquals(ScrcpyConfig(), settings.toScrcpyConfig(""))
-    assertEquals(ScrcpyConfig(udpGatewayHost = "localhost"), settings.toScrcpyConfig("localhost"))
+
+    store.save(StreamSettings(udpGatewayEnabled = true))
+    assertEquals(ScrcpyConfig(udpGatewayHost = "localhost"), store.load().toScrcpyConfig("localhost"))
   }
 
   @Test

@@ -213,7 +213,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setUdpGatewayEnabled(enabled: Boolean) {
-    form.update { copy(streamSettings = streamSettings.copy(udpGatewayEnabled = enabled)) }
+    saveStreamSettings(form.value.streamSettings.copy(udpGatewayEnabled = enabled))
   }
 
   fun setStreamAudioEnabled(enabled: Boolean) {
