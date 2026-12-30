@@ -80,6 +80,7 @@ kotlin {
 
 dependencies {
   implementation(libs.adb)
+  implementation("androidx.graphics:graphics-path:1.1.0")
   implementation("androidx.documentfile:documentfile:1.1.0")
   implementation("com.google.zxing:core:3.5.4")
   implementation(project(":scrcpy"))
