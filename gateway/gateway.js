@@ -37,7 +37,7 @@ function serve(rs) {
     const now = performance.now()
     budget = Math.min(16000, budget + (now - previous) * limit)
     previous = now
-    while (queue.length && budget >= queue[0].length) {
+    while (queue.length && session && budget >= queue[0].length) {
       const packet = queue.shift()
       budget -= packet.length
       packet.writeUInt32BE(seq, 20)
@@ -45,7 +45,8 @@ function serve(rs) {
       udp.send(packet, session.port, peer)
     }
   }, 2)
-  const parse = reader(frame => {
+  const createParser = owner => reader(frame => {
+    if (closed || !session || session !== owner) return
     frames++
     if (frame.config) {
       keys++
@@ -58,19 +59,21 @@ function serve(rs) {
     queue = queue.concat(packetize(rs, session.token, frame))
   })
   function sendReady() {
+    if (closed || !session) return
     udp.send('READY ' + session.key, session.port, peer)
   }
-  function connectVideo() {
-    if (closed) return
+  function connectVideo(owner) {
+    if (closed || !session || session !== owner) return
+    const parse = createParser(owner)
     const socket = stream = net.connect(+local, '127.0.0.1')
     socket.on('error', () => socket.destroy())
     socket.on('close', () => {
-      if (closed) return
+      if (closed || !session || session !== owner || socket !== stream) return
       if (ready) return finish('video closed')
-      setTimeout(connectVideo, 120)
+      setTimeout(() => connectVideo(owner), 120)
     })
     socket.on('data', chunk => {
-      if (closed) return
+      if (closed || !session || session !== owner || socket !== stream) return
       if (!ready) {
         if (chunk[0] !== 0) return finish('bad dummy')
         ready = true
@@ -80,8 +83,8 @@ function serve(rs) {
       try { parse(chunk) } catch (e) { finish(e.message) }
     })
   }
-  function open(attempt = 1) {
-    if (closed) return
+  function open(owner, attempt = 1) {
+    if (closed || !session || session !== owner) return
     try {
       adb('connect', device)
       if (adb('-s', device, 'get-state') !== 'device') throw Error()
@@ -89,10 +92,10 @@ function serve(rs) {
       if (!/^\d+$/.test(value)) throw Error()
       local = value
       console.log('forward', local, 'attempt', attempt)
-      connectVideo()
+      connectVideo(owner)
     } catch {
       if (Date.now() - session.startedAt >= 25000) return finish('adb unavailable')
-      openTimer = setTimeout(() => open(attempt + 1), 500)
+      openTimer = setTimeout(() => open(owner, attempt + 1), 500)
     }
   }
   udp.on('message', (msg, from) => {
@@ -104,7 +107,7 @@ function serve(rs) {
       if (!hello) return
       session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port, startedAt: Date.now()}
       last = Date.now()
-      open()
+      open(session)
       return
     }
     if (!ready && hello && (hello[1] !== session.id || hello[2] !== session.key)) return finish('superseded')
