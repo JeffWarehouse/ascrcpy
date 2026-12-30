@@ -4,23 +4,27 @@
 
 ## 运行
 
-首次从仓库 gateway 目录部署时执行 `npm ci --ignore-scripts`，可运行 `npm test`。MuMu 的 adb.exe 默认路径见 gateway.js，可用环境变量 ADB 指定。确保网关有权访问目标 MuMu 实例，且手机能直达 Windows 的 UDP 端口。命令中的变量替换为对应设备的 Tailscale IPv4。
+首次部署时，将仓库的 `gateway/` 目录复制到 Windows 部署主机，在该目录下执行 `npm ci --ignore-scripts`，可运行 `npm test`。MuMu 的 adb.exe 默认路径见 gateway.js，可用环境变量 ADB 指定。确保网关有权访问目标 MuMu 实例，且手机能直达 Windows 的 UDP 端口。命令中的变量替换为对应设备的 Tailscale IPv4。
 
 ```powershell
 node gateway.js $WindowsTailIP $PhoneTailIP 41690
 ```
 
-看到 listening 后，在 AScrcpy 投屏设置里开启「UDP 视频网关（实验）」并重新投屏。连接主机应指向 Windows 可达的局域网或 tailnet 地址，ADB 继续用原入口。手机 Logcat 过滤 UdpGateway。不要同时运行相同地址和端口的 P0 网关。网关不负责穿透防火墙，不能用内嵌 Tailcat TCP 转发替代系统 UDP 路由。
+看到 listening 后，在 AScrcpy 投屏设置里开启「UDP 视频网关（实验）」并重新投屏。连接主机填写手机可访问的部署主机局域网或 tailnet 地址，ADB 继续用原入口。手机 Logcat 过滤 UdpGateway。不要同时运行相同地址和端口的 P0 网关。网关不负责穿透防火墙，不能用内嵌 Tailcat TCP 转发替代系统 UDP 路由。
 
 - 首次 HELLO 后在 25 秒时间窗内重试 adb connect、get-state、forward，失败间隔 500 ms；等待期间收到不同会话的 HELLO 时退出旧会话以便拉起新会话。网关消费视频连接的 dummy 后回 READY，手机按设置先接可选的 AAC 音频，再接控制。两者都走原 ADB 链路，网关只接视频。
 - 默认依次检查 `127.0.0.1:16384` 和 `127.0.0.1:16416`。`findDevice` 在各实例的 /proc/net/unix 查找对应会话的 scrcpy socket，未命中时沿用当前设备（初始为第一个）。端口后的第四个参数可传逗号分隔的设备序列号列表。
 - 会话连续 120 秒未收到有效 REPORT、客户端 STOP、视频断开或帧头异常时，`resetSession` 清理转发和队列，保留 UDP 监听，等待下一次 HELLO。旧连接和重试回调会检查会话归属。Ctrl+C 会尝试清理转发并退出。异常强杀后用 `adb forward --list` 检查，仅移除本次残留映射。
 
-## jeff2 部署
+## 在 Windows 部署主机上配置开机自启
 
-`gateway/gateway.js` 是唯一源码，jeff2 只运行部署副本。2026-12-30 收编时，仓库文件与 jeff2 当前拉回副本逐字节一致，MD5 为 `c9aa94d777c0f25e97207b2223b94d9d`（短码 `c9aa94d7`）。
+`gateway/gateway.js` 是唯一源码，部署主机只运行其副本。以下为 2026-12-30 版本的 MD5 示例，实际部署时请以本次发布的文件为准。
 
-jeff2 在 `C:\Users\jeff\ascrcpy-p1-1216` 安装依赖并放置 `gwloop.ps1`。Windows 计划任务 `AScrcpyUdpGatewayLoop` 使用 SYSTEM 账户，触发器为 AtStartup，执行以下命令。移植时按机器修改脚本和任务中的部署目录、日志及 Node 路径，确保 SYSTEM 能访问 Node 和 ADB。
+MD5 为 `c9aa94d777c0f25e97207b2223b94d9d`（短码 `c9aa94d7`）。
+
+以下示例使用部署目录 `C:\Users\jeff\ascrcpy-p1-1216`。请按实际环境调整 `gwloop.ps1` 中的部署目录、日志路径和 Node 路径，确保 SYSTEM 账户能访问 Node 和 ADB。
+
+在部署主机的任务计划程序中创建任务 `AScrcpyUdpGatewayLoop`，使用 SYSTEM 账户，将触发器设为系统启动时（AtStartup）。将以下命令中的脚本路径替换为实际路径，作为任务的启动操作。
 
 ```powershell
 powershell.exe -NoProfile -File "C:\Users\jeff\ascrcpy-p1-1216\gwloop.ps1"
@@ -28,15 +32,15 @@ powershell.exe -NoProfile -File "C:\Users\jeff\ascrcpy-p1-1216\gwloop.ps1"
 
 脚本运行 `node gateway.js 0.0.0.0 auto 41690`，输出追加到 `gw-loop.log`，Node 退出后等 1 秒再启动。通配绑定覆盖所有 IPv4 接口。auto 从合法 PROBE 或 HELLO 识别手机地址。即使指定初始对端，其他地址的合法 PROBE 也可能改变对端。请用防火墙限制可信来源，勿暴露至公网。随机会话标识不提供独立身份认证，请勿记录。
 
-## 从仓库同步到 jeff2
+## 从仓库同步到部署主机
 
-1. 只在仓库修改，进入 gateway 目录测试、计算 MD5，确认后覆盖部署文件。以下示例假设 SSH 主机名 jeff2 已配置。
+1. 在仓库的 `gateway/` 目录中运行测试，计算 MD5，确认后上传文件。以下示例在 macOS 上执行，`stream-host` 是已配置登录用户的 SSH 别名。请替换为自己的部署主机别名和目标路径。
    ```sh
    npm test
    md5 gateway.js
-   scp gateway.js jeff@jeff2:C:/Users/jeff/ascrcpy-p1-1216/gateway.js
+   scp gateway.js stream-host:C:/Users/jeff/ascrcpy-p1-1216/gateway.js
    ```
-2. 在 jeff2 PowerShell 执行 `Get-FileHash C:\Users\jeff\ascrcpy-p1-1216\gateway.js -Algorithm MD5`，逐位核对完整值，忽略大小写。每次发布记录新值和提交号。
+2. 在部署主机上打开 PowerShell，按实际路径执行 `Get-FileHash C:\Users\jeff\ascrcpy-p1-1216\gateway.js -Algorithm MD5`，逐位核对完整值，忽略大小写。每次发布记录新值和提交号。
 3. 等投屏结束，在管理员 PowerShell 重启任务。
    ```powershell
    Stop-ScheduledTask -TaskName AScrcpyUdpGatewayLoop
