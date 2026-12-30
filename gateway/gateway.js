@@ -5,13 +5,32 @@ const {ReedSolomonErasure} = require('@subspace/reed-solomon-erasure.wasm')
 const {reader, packetize} = require('./protocol')
 const [bind, peer, port = '41690'] = process.argv.slice(2)
 const tail = ip => net.isIPv4(ip) && /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)
-if (!tail(bind) || !tail(peer) || !/^\d+$/.test(port) || +port < 1 || +port > 65535) {
-  throw Error('node gateway.js <local-tail-IP> <phone-tail-IP> [port]')
+const wildcard = bind === '0.0.0.0' || bind === '*'
+if (!(wildcard || tail(bind)) || !(peer === 'auto' || tail(peer)) ||
+    !/^\d+$/.test(port) || +port < 1 || +port > 65535) {
+  throw Error('node gateway.js <bind-IP|0.0.0.0> <phone-tail-IP|auto> [port]')
 }
-const device = '127.0.0.1:16384'
+let peerAddr = peer === 'auto' ? null : peer   // auto = 第一次收到合法 PROBE/HELLO 的对端为准
+// 第 4 个参数可指定 adb 序列号（逗号分隔多个）。不填就自动在 MuMu 的两个实例里找
+const DEVICES = String(process.argv[5] || '').trim()
+  ? String(process.argv[5]).split(',').map(s => s.trim()).filter(Boolean)
+  : ['127.0.0.1:16384', '127.0.0.1:16416']
+let device = DEVICES[0]
 function adb(...args) {
   return execFileSync(process.env.ADB || 'C:\\Program Files\\Netease\\MuMu\\nx_main\\adb.exe',
     args, {timeout: 2000, encoding: 'utf8', stdio: ['ignore','pipe','pipe']}).trim()
+}
+// 按会话 id 找出 scrcpy 服务端到底起在哪个实例上（实例0=16384 实例1=16416）
+function findDevice(sessionId) {
+  for (const d of DEVICES) {
+    try {
+      adb('connect', d)
+      if (adb('-s', d, 'get-state') !== 'device') continue
+      const unix = adb('-s', d, 'shell', 'cat /proc/net/unix')
+      if (unix.includes('scrcpy_' + sessionId)) return d
+    } catch { /* 这个实例连不上就试下一个 */ }
+  }
+  return null
 }
 
 function serve(rs) {
@@ -19,21 +38,40 @@ function serve(rs) {
   let session, local, stream, openTimer, ready = false, closed = false, last = Date.now()
   let seq = 0, frames = 0, keys = 0, dropped = 0, limit = 4000 // bytes/ms, 32 Mbps
   let queue = [], budget = 0, previous = performance.now()
-  function finish(reason) {
-    if (closed) return
-    closed = true
+  function releaseLocal() {
     clearTimeout(openTimer)
     stream?.destroy()
-    udp.close()
-    clearInterval(timer)
+    stream = null
     if (local) {
       try { adb('-s', device, 'forward', '--remove', 'tcp:' + local) }
       catch { console.warn('check forward', local) }
     }
+    local = null
+  }
+  // 只结束当前会话，不关 UDP 端口 —— 端口一关，手机端立刻 ICMP Port Unreachable
+  function resetSession(reason) {
+    if (closed) return
+    releaseLocal()
+    session = null
+    ready = false
+    queue = []
+    frames = keys = dropped = 0
+    last = Date.now()
+    console.log('session reset:', reason)
+  }
+  function finish(reason) {
+    if (closed) return
+    closed = true
+    releaseLocal()
+    udp.close()
+    clearInterval(timer)
     console.log({reason, frames, keys, dropped, datagrams: seq})
   }
   const timer = setInterval(() => {
-    if (Date.now() - last > (session ? 120000 : 180000)) return finish('idle')
+    if (Date.now() - last > (session ? 120000 : 180000)) {
+      if (!session) return          // 空闲且没有会话：端口保持常开，不退出
+      return resetSession('idle')
+    }
     const now = performance.now()
     budget = Math.min(16000, budget + (now - previous) * limit)
     previous = now
@@ -42,7 +80,7 @@ function serve(rs) {
       budget -= packet.length
       packet.writeUInt32BE(seq, 20)
       seq = (seq + 1) >>> 0
-      udp.send(packet, session.port, peer)
+      udp.send(packet, session.port, peerAddr)
     }
   }, 2)
   const createParser = owner => reader(frame => {
@@ -60,7 +98,7 @@ function serve(rs) {
   })
   function sendReady() {
     if (closed || !session) return
-    udp.send('READY ' + session.key, session.port, peer)
+    udp.send('READY ' + session.key, session.port, peerAddr)
   }
   function connectVideo(owner) {
     if (closed || !session || session !== owner) return
@@ -69,18 +107,18 @@ function serve(rs) {
     socket.on('error', () => socket.destroy())
     socket.on('close', () => {
       if (closed || !session || session !== owner || socket !== stream) return
-      if (ready) return finish('video closed')
+      if (ready) return resetSession('video closed')
       setTimeout(() => connectVideo(owner), 120)
     })
     socket.on('data', chunk => {
       if (closed || !session || session !== owner || socket !== stream) return
       if (!ready) {
-        if (chunk[0] !== 0) return finish('bad dummy')
+        if (chunk[0] !== 0) return resetSession('bad dummy')
         ready = true
         sendReady()
         chunk = chunk.subarray(1)
       }
-      try { parse(chunk) } catch (e) { finish(e.message) }
+      try { parse(chunk) } catch (e) { resetSession(e.message) }
     })
   }
   function open(owner, attempt = 1) {
@@ -94,29 +132,40 @@ function serve(rs) {
       console.log('forward', local, 'attempt', attempt)
       connectVideo(owner)
     } catch {
-      if (Date.now() - session.startedAt >= 25000) return finish('adb unavailable')
+      if (Date.now() - session.startedAt >= 25000) return resetSession('adb unavailable')
       openTimer = setTimeout(() => open(owner, attempt + 1), 500)
     }
   }
   udp.on('message', (msg, from) => {
-    if (closed || peer !== from.address || msg.length > 1200) return
+    if (closed || msg.length > 1200) return
     const text = msg.toString('utf8')
-    if (!session && /^PROBE [0-7][0-9a-f]{7} \d{1,3} *$/.test(text)) return udp.send(msg, from.port, peer)
+    const probe = /^PROBE [0-7][0-9a-f]{7} \d{1,3} *$/.test(text)
     const hello = /^HELLO ([0-7][0-9a-f]{7}) ([0-9a-f]{32})$/.exec(text)
+    if (from.address !== peerAddr) {
+      // 没指定对端(或手机换了网络)：只接受合法的 PROBE/HELLO，认下来当对端
+      if (!probe && !hello) return
+      if (session && hello && (hello[1] !== session.id || hello[2] !== session.key)) return
+      console.log('peer', peerAddr ? 'relocked' : 'locked', from.address)
+      peerAddr = from.address
+    }
+    if (!session && probe) return udp.send(msg, from.port, peerAddr)
     if (!session) {
       if (!hello) return
       session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port, startedAt: Date.now()}
+      const found = findDevice(hello[1])
+      if (found) { device = found; console.log('设备', device, '(会话', hello[1] + ')') }
+      else console.log('警告：两个实例都没找到 scrcpy_' + hello[1] + '，用', device)
       last = Date.now()
       open(session)
       return
     }
-    if (!ready && hello && (hello[1] !== session.id || hello[2] !== session.key)) return finish('superseded')
+    if (!ready && hello && (hello[1] !== session.id || hello[2] !== session.key)) return resetSession('superseded')
     if (from.port !== session.port) return
     if (hello && hello[1] === session.id && hello[2] === session.key) {
       if (ready) sendReady()
       return
     }
-    if (text === 'STOP ' + session.key) return finish('client stopped')
+    if (text === 'STOP ' + session.key) return resetSession('client stopped')
     const report = /^REPORT ([0-9a-f]{32}) (\d{1,5})$/.exec(text)
     if (ready && report && report[1] === session.key && +report[2] <= 10000) {
       last = Date.now()

@@ -1,20 +1,49 @@
 # P1 UDP 视频网关
 
-单会话 Node.js 进程，适用于 Windows 上的 MuMu 和受控 Tailscale 网络。使用原版 scrcpy-server 4.0，手机负责启动 server。P0 探针与 P1 不兼容，两端须同时更新。
+常驻 Node.js 进程，同时只处理一个会话，适用于 Windows 上的 MuMu 和可信局域网或 Tailscale 网络。使用原版 scrcpy-server 4.0，手机负责启动 server。P0 探针与 P1 不兼容，两端须同时更新。
 
 ## 运行
 
-首次从仓库 gateway 目录部署时执行 `npm ci --ignore-scripts`，可运行 `npm test`。MuMu 的 adb.exe 默认路径见 gateway.js，可用环境变量 ADB 指定。确保网关有权访问 127.0.0.1:16384，且手机能直达 Windows 的 tailnet UDP 端口。命令中的变量替换为对应设备的 Tailscale IPv4。
+首次从仓库 gateway 目录部署时执行 `npm ci --ignore-scripts`，可运行 `npm test`。MuMu 的 adb.exe 默认路径见 gateway.js，可用环境变量 ADB 指定。确保网关有权访问目标 MuMu 实例，且手机能直达 Windows 的 UDP 端口。命令中的变量替换为对应设备的 Tailscale IPv4。
 
 ```powershell
 node gateway.js $WindowsTailIP $PhoneTailIP 41690
 ```
 
-看到 listening 后，在 AScrcpy 投屏设置里开启「UDP 视频网关（实验）」并重新投屏。连接主机应指向 Windows 的 tailnet 地址，ADB 继续用原入口。手机 Logcat 过滤 UdpGateway。不要同时运行相同地址和端口的 P0 网关。网关不负责穿透防火墙，不能用内嵌 Tailcat TCP 转发替代系统 UDP 路由。
+看到 listening 后，在 AScrcpy 投屏设置里开启「UDP 视频网关（实验）」并重新投屏。连接主机应指向 Windows 可达的局域网或 tailnet 地址，ADB 继续用原入口。手机 Logcat 过滤 UdpGateway。不要同时运行相同地址和端口的 P0 网关。网关不负责穿透防火墙，不能用内嵌 Tailcat TCP 转发替代系统 UDP 路由。
 
 - 首次 HELLO 后在 25 秒时间窗内重试 adb connect、get-state、forward，失败间隔 500 ms；等待期间收到不同会话的 HELLO 时退出旧会话以便拉起新会话。网关消费视频连接的 dummy 后回 READY，手机按设置先接可选的 AAC 音频，再接控制。两者都走原 ADB 链路，网关只接视频。
-- 空闲等首个 HELLO 最多 180 秒，会话建立后允许手机短暂切后台，连续 120 秒未收到有效 REPORT 或视频连接关闭时清理退出。每次投屏前重新运行。Ctrl+C 也会尝试删除本进程的 forward。异常强杀后检查 adb forward --list，仅移除本次残留映射。
-- 仅绑定 100.64.0.0/10 中明确指定的本机地址。来源必须是指定手机 IP，首个 HELLO 固定源端口和随机 128 位会话标识。标识由客户端生成，经 tailnet 发送，不是独立身份认证或报文 MAC。仅在可信 tailnet 与访问策略下使用。请勿记录会话标识。
+- 默认依次检查 `127.0.0.1:16384` 和 `127.0.0.1:16416`。`findDevice` 在各实例的 /proc/net/unix 查找对应会话的 scrcpy socket，未命中时沿用当前设备（初始为第一个）。端口后的第四个参数可传逗号分隔的设备序列号列表。
+- 会话连续 120 秒未收到有效 REPORT、客户端 STOP、视频断开或帧头异常时，`resetSession` 清理转发和队列，保留 UDP 监听，等待下一次 HELLO。旧连接和重试回调会检查会话归属。Ctrl+C 会尝试清理转发并退出。异常强杀后用 `adb forward --list` 检查，仅移除本次残留映射。
+
+## jeff2 部署
+
+`gateway/gateway.js` 是唯一源码，jeff2 只运行部署副本。2026-12-30 收编时，仓库文件与 jeff2 当前拉回副本逐字节一致，MD5 为 `c9aa94d777c0f25e97207b2223b94d9d`（短码 `c9aa94d7`）。
+
+jeff2 在 `C:\Users\jeff\ascrcpy-p1-1216` 安装依赖并放置 `gwloop.ps1`。Windows 计划任务 `AScrcpyUdpGatewayLoop` 使用 SYSTEM 账户，触发器为 AtStartup，执行以下命令。移植时按机器修改脚本和任务中的部署目录、日志及 Node 路径，确保 SYSTEM 能访问 Node 和 ADB。
+
+```powershell
+powershell.exe -NoProfile -File "C:\Users\jeff\ascrcpy-p1-1216\gwloop.ps1"
+```
+
+脚本运行 `node gateway.js 0.0.0.0 auto 41690`，输出追加到 `gw-loop.log`，Node 退出后等 1 秒再启动。通配绑定覆盖所有 IPv4 接口。auto 从合法 PROBE 或 HELLO 识别手机地址。即使指定初始对端，其他地址的合法 PROBE 也可能改变对端。请用防火墙限制可信来源，勿暴露至公网。随机会话标识不提供独立身份认证，请勿记录。
+
+## 从仓库同步到 jeff2
+
+1. 只在仓库修改，进入 gateway 目录测试、计算 MD5，确认后覆盖部署文件。以下示例假设 SSH 主机名 jeff2 已配置。
+   ```sh
+   npm test
+   md5 gateway.js
+   scp gateway.js jeff@jeff2:C:/Users/jeff/ascrcpy-p1-1216/gateway.js
+   ```
+2. 在 jeff2 PowerShell 执行 `Get-FileHash C:\Users\jeff\ascrcpy-p1-1216\gateway.js -Algorithm MD5`，逐位核对完整值，忽略大小写。每次发布记录新值和提交号。
+3. 等投屏结束，在管理员 PowerShell 重启任务。
+   ```powershell
+   Stop-ScheduledTask -TaskName AScrcpyUdpGatewayLoop
+   Start-ScheduledTask -TaskName AScrcpyUdpGatewayLoop
+   Get-NetUDPEndpoint -LocalPort 41690
+   ```
+4. 确认端口由新 Node 进程持有，日志新增 listening 记录。**空闲 120 秒只重置会话，不会加载新文件**。若不重启任务，需等旧 Node 进程退出、保活脚本重新拉起才生效。
 
 ## ASV1 线格式
 
