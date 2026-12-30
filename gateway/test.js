@@ -43,19 +43,27 @@ test().catch(e=>{ console.error(e); process.exitCode=1 })
 // Drive late callbacks without a real ADB server, network or wall-clock delays.
 function testSessionReset(badChunk) {
   const {EventEmitter} = require('events')
-  const udp = Object.assign(new EventEmitter(), {bind() {}, close() {}})
+  const udp = Object.assign(new EventEmitter(), {bind(port, ip) { assert.equal(port, 41690); assert.equal(ip, badChunk ? '100.64.0.1' : '0.0.0.0') },
+    close() { assert.fail('reset closed the UDP listener') }})
   const sent = [], sockets = [], retries = []
-  udp.send = msg => sent.push(msg)
+  udp.send = (msg, port, ip) => {
+    assert.equal(ip, peer.address)
+    assert.equal(port, peer.port)
+    sent.push(msg)
+  }
   const net = {...require('net'), connect() {
     const socket = Object.assign(new EventEmitter(), {destroy() {}})
     sockets.push(socket)
     return socket
   }}
-  let fail = false
+  let fail = false, device
   const mocks = {
     net, dgram: {createSocket: () => udp},
     child_process: {execFileSync: (...args) => {
       if (fail) throw Error('offline')
+      const command = args[1]
+      if (command.includes('shell')) return command[1] === '127.0.0.1:16416' ? 'scrcpy_00000001' : ''
+      if (command.includes('tcp:0')) device = command[1]
       return args[1].includes('get-state') ? 'device' : '12103'
     }},
     '@subspace/reed-solomon-erasure.wasm': {
@@ -64,14 +72,13 @@ function testSessionReset(badChunk) {
   }
   const peer = {address: '100.64.0.2', port: 1234}
   const source = require('fs').readFileSync(require.resolve('./gateway'), 'utf8')
-  // main exits on protocol errors. Simulate the persistent gateway's in-place reset too.
   const context = {
     require: name => mocks[name] || require(name), Buffer, performance,
-    process: {env: {}, argv: ['node','gateway.js','100.64.0.1',peer.address], on() {}},
+    process: {env: {}, argv: ['node','gateway.js', ...(badChunk ? ['100.64.0.1',peer.address] : ['0.0.0.0','auto'])], on() {}},
     setTimeout: fn => retries.push(fn), clearTimeout() {}, setInterval() {}, clearInterval() {}
   }
-  require('vm').runInNewContext(source.replace('function sendReady()',
-    'globalThis.reset = () => { session = null; ready = false }; globalThis.notify = sendReady; function sendReady()'), context)
+  require('vm').runInNewContext(source, context)
+  const stop = () => udp.emit('message', Buffer.from('STOP ' + 'a'.repeat(32)), peer)
   const hello = () => udp.emit('message', Buffer.from('HELLO 00000001 ' + 'a'.repeat(32)), peer)
   if (badChunk) {
     hello()
@@ -80,18 +87,23 @@ function testSessionReset(badChunk) {
     sockets[0].emit('data', Buffer.from([0]))
     assert.equal(retries.length, 0)
     assert.equal(sent.length, badChunk[0] === 0 ? 1 : 0)
+    hello()
+    assert.equal(sockets.length, 2)
     return
   }
+  const probe = Buffer.from('PROBE 00000001 1')
+  udp.emit('message', probe, peer)
+  assert.deepEqual(sent.shift(), probe)
   fail = true
   hello()
-  context.reset()
+  stop()
   fail = false
   retries.shift()()
   assert.equal(sockets.length, 0)
   hello()
+  assert.equal(device, '127.0.0.1:16416')
   sockets[0].emit('close')
-  context.reset()
-  context.notify()
+  stop()
   sockets[0].emit('data', Buffer.from([0]))
   hello()
   retries.shift()()
