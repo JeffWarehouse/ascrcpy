@@ -38,4 +38,26 @@ class UdpGatewayProbeTest {
             assertTrue(logs.last().contains("2 HELLO"))
         }
     }
+
+    @Test fun ignoresFiveHundredStalePacketsBeforeReady() = runBlocking {
+        DatagramSocket(0, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            val logs = mutableListOf<String>()
+            val peer = launch(Dispatchers.IO) {
+                val packet = DatagramPacket(ByteArray(1200), 1200)
+                server.receive(packet)
+                val text = String(packet.data, 0, packet.length).trim()
+                val key = text.substringAfterLast(' ')
+                val stale = "ALIVE 00000000000000000000000000000000".toByteArray()
+                repeat(500) {
+                    server.send(DatagramPacket(stale, stale.size, packet.address, packet.port))
+                }
+                val ready = "READY $key".toByteArray()
+                server.send(DatagramPacket(ready, ready.size, packet.address, packet.port))
+            }
+            UdpGatewayProbe.handshake("127.0.0.1", server.localPort, "12345678", skipProbe = true) { logs.add(it) }.close()
+            peer.join()
+            assertTrue(logs.single().contains("READY after 1 HELLO"))
+        }
+    }
 }

@@ -13,10 +13,22 @@ internal data class UdpLinkSnapshot(
     val lastFrameAtMs: Long,
     val recoveryStartedAtMs: Long?,
     val synced: Boolean,
+    val unsyncedSinceMs: Long? = null,
 )
 
-internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs()) {
-    private val sessionNo = if (udp) nextSession.incrementAndGet() else null
+internal data class VideoSampleReport(
+    val log: String,
+    val abr: AbrSample,
+)
+
+internal class VideoMeter(
+    udp: Boolean,
+    private var start: Long = monotonicMs(),
+    sessionNoOverride: Int? = null,
+    private val onFirstRendered: (() -> Unit)? = null,
+) {
+    val sessionNo: Int? = if (udp) sessionNoOverride ?: nextSession.incrementAndGet() else null
+    private var firstRenderedFired = false
     val timeouts = AtomicInteger()
     val syncLosses = AtomicInteger()
     val fecBlocks = AtomicInteger()
@@ -46,6 +58,10 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
 
     @Synchronized fun rendered(count: Int, now: Long = monotonicMs()) {
         rendered.addAndGet(count)
+        if (count > 0 && !firstRenderedFired) {
+            firstRenderedFired = true
+            onFirstRendered?.invoke()
+        }
         if (sessionNo == null || !live || count <= 0) return
         lastSubmit?.let { maxGap = maxOf(maxGap, now - it) }
         lastSubmit = now
@@ -67,7 +83,9 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
         link = snapshot
     }
 
-    @Synchronized fun sample(now: Long): String? {
+    @Synchronized fun sample(now: Long): String? = sampleDetailed(now)?.log
+
+    @Synchronized fun sampleDetailed(now: Long): VideoSampleReport? {
         val elapsed = now - start
         if (elapsed <= 0) return null
         val submitted = rendered.getAndSet(0)
@@ -84,17 +102,39 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
         val receiveBlockMs = maxReceiveBlockMs.getAndSet(0)
         val loopGapMs = maxLoopGapMs.getAndSet(0)
         val invalid = invalidPackets.getAndSet(0)
+        val receivedDelta = receivedPackets.getAndSet(0)
+        val assembledDelta = assembledFrames.getAndSet(0)
+        val nacksDelta = nacksSent.getAndSet(0)
+        val timeoutsDelta = timeouts.getAndSet(0)
+        val syncLossesDelta = syncLosses.getAndSet(0)
+        val fecBlocksDelta = fecBlocks.getAndSet(0)
         val snapshot = link
         val packetAgeMs = snapshot?.let { now - it.lastPacketAtMs }
         val frameAgeMs = snapshot?.let { now - it.lastFrameAtMs }
         val recoveryAgeMs = snapshot?.recoveryStartedAtMs?.let { now - it }
-        return """{"event":"videoStats","side":"phone","kind":"second","tsMs":${System.currentTimeMillis()},"sessionNo":$sessionNo,"elapsedMs":$elapsed,"live":$live,""" +
+        val synced = snapshot?.synced ?: false
+        val unsyncedMs = if (synced || snapshot == null) 0L
+        else snapshot.unsyncedSinceMs?.let { (now - it).coerceAtLeast(0L) } ?: (now - snapshot.lastFrameAtMs).coerceAtLeast(0L)
+        val tsMs = System.currentTimeMillis()
+        val log = """{"event":"videoStats","side":"phone","kind":"second","tsMs":$tsMs,"sessionNo":$sessionNo,"elapsedMs":$elapsed,"live":$live,""" +
             """"submittedBuffers":$submitted,"submittedBuffersPerSec":$fps,"maxSubmitGapMs":$gap,"lossBps":${stats.lossBps},"resets":$delta,"resetsTotal":$resetCount,""" +
-            """"receivedPackets":${receivedPackets.getAndSet(0)},"assembledFrames":${assembledFrames.getAndSet(0)},"nacksSent":${nacksSent.getAndSet(0)},"invalidPackets":$invalid,""" +
+            """"receivedPackets":$receivedDelta,"assembledFrames":$assembledDelta,"nacksSent":$nacksDelta,"invalidPackets":$invalid,""" +
             """"maxReceiveBlockMs":$receiveBlockMs,"maxNextLoopGapMs":$loopGapMs,""" +
             """"lastPacketAgeMs":$packetAgeMs,"lastFrameAgeMs":$frameAgeMs,""" +
             """"recoveryAgeMs":$recoveryAgeMs,"reassemblerSynced":${snapshot?.synced},""" +
-            """"reassemblyTimeouts":${timeouts.getAndSet(0)},"syncLosses":${syncLosses.getAndSet(0)},"fecRecoveredBlocks":${fecBlocks.getAndSet(0)}}"""
+            """"reassemblyTimeouts":$timeoutsDelta,"syncLosses":$syncLossesDelta,"fecRecoveredBlocks":$fecBlocksDelta}"""
+        val abr = AbrSample(
+            tsMs = now,
+            live = live,
+            lossBps = stats.lossBps,
+            resetsDelta = delta,
+            reassemblyTimeoutsDelta = timeoutsDelta,
+            receivedPacketsDelta = receivedDelta,
+            assembledFramesDelta = assembledDelta,
+            synced = synced,
+            unsyncedMs = unsyncedMs,
+        )
+        return VideoSampleReport(log = log, abr = abr)
     }
 
     private companion object {

@@ -3,8 +3,17 @@ package ernest.ascrcpy.scrcpy
 import ernest.ascrcpy.adb.AdbChannel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class ControlMessageWriter(private val channel: AdbChannel) {
+    private val writeMutex = Mutex()
+
+    private suspend fun writeMessage(message: ByteArray) {
+        writeMutex.withLock {
+            channel.write(message)
+        }
+    }
     suspend fun injectTouch(
         action: Int,
         pointerId: Long,
@@ -26,7 +35,7 @@ class ControlMessageWriter(private val channel: AdbChannel) {
             .putInt(0)
             .putInt(0)
             .array()
-        channel.write(message)
+        writeMessage(message)
     }
 
     suspend fun injectKey(action: Int, keyCode: Int, repeat: Int = 0, metaState: Int = 0) {
@@ -37,7 +46,7 @@ class ControlMessageWriter(private val channel: AdbChannel) {
             .putInt(repeat)
             .putInt(metaState)
             .array()
-        channel.write(message)
+        writeMessage(message)
     }
 
     suspend fun injectKeyTap(keyCode: Int, count: Int = 1) {
@@ -54,7 +63,7 @@ class ControlMessageWriter(private val channel: AdbChannel) {
             .putInt(textBytes.size)
             .put(textBytes)
             .array()
-        channel.write(message)
+        writeMessage(message)
     }
 
     suspend fun setClipboard(text: String, paste: Boolean = false, sequence: Long = 0L) {
@@ -66,13 +75,24 @@ class ControlMessageWriter(private val channel: AdbChannel) {
             .putInt(textBytes.size)
             .put(textBytes)
             .array()
-        channel.write(message)
+        writeMessage(message)
     }
 
-    internal suspend fun resetVideo() = channel.write(byteArrayOf(17))
+    internal suspend fun resetVideo() = writeMessage(byteArrayOf(17))
+
+    suspend fun setVideoBitRate(bitRate: Int) {
+        require(bitRate in MIN_VIDEO_BIT_RATE..MAX_VIDEO_BIT_RATE) {
+            "Video bitrate out of range: $bitRate"
+        }
+        val message = ByteBuffer.allocate(5).order(ByteOrder.BIG_ENDIAN)
+            .put(TYPE_SET_VIDEO_BITRATE)
+            .putInt(bitRate)
+            .array()
+        writeMessage(message)
+    }
 
     suspend fun setDisplayPower(on: Boolean) {
-        channel.write(byteArrayOf(10, if (on) 1 else 0))
+        writeMessage(byteArrayOf(10, if (on) 1 else 0))
     }
 
     private companion object {
@@ -80,7 +100,10 @@ class ControlMessageWriter(private val channel: AdbChannel) {
         const val TYPE_INJECT_TEXT: Byte = 1
         const val TYPE_INJECT_TOUCH: Byte = 2
         const val TYPE_SET_CLIPBOARD: Byte = 9
+        const val TYPE_SET_VIDEO_BITRATE: Byte = 22
         const val ACTION_DOWN = 0
         const val ACTION_UP = 1
+        const val MIN_VIDEO_BIT_RATE = 200_000
+        const val MAX_VIDEO_BIT_RATE = 50_000_000
     }
 }

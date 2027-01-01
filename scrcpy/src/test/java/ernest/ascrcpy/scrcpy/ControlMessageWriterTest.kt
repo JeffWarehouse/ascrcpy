@@ -24,6 +24,32 @@ class ControlMessageWriterTest {
         assertArrayEquals(byteArrayOf(17), channel.messages.single())
     }
 
+    @Test fun setVideoBitRateEncodesFiveByteBigEndianMessage(): Unit = runBlocking {
+        val channel = RecordingChannel()
+        val writer = ControlMessageWriter(channel)
+        writer.setVideoBitRate(200_000)
+        writer.setVideoBitRate(2_400_000)
+        writer.setVideoBitRate(50_000_000)
+
+        assertEquals(3, channel.messages.size)
+        for ((index, expected) in listOf(200_000, 2_400_000, 50_000_000).withIndex()) {
+            val packet = ByteBuffer.wrap(channel.messages[index]).order(ByteOrder.BIG_ENDIAN)
+            assertEquals(5, packet.remaining())
+            assertEquals(22.toByte(), packet.get())
+            assertEquals(expected, packet.getInt())
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun setVideoBitRateRejectsBelowMinimum(): Unit = runBlocking {
+        ControlMessageWriter(RecordingChannel()).setVideoBitRate(199_999)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun setVideoBitRateRejectsAboveMaximum(): Unit = runBlocking {
+        ControlMessageWriter(RecordingChannel()).setVideoBitRate(50_000_001)
+    }
+
     @Test fun displayPowerUsesScrcpy4BooleanPayload(): Unit = runBlocking {
         val channel = RecordingChannel()
         val writer = ControlMessageWriter(channel)
