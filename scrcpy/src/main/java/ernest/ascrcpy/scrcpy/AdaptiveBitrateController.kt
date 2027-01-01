@@ -10,8 +10,8 @@ internal enum class AbrLevel(
     val maxFps: Int,
 ) {
     L0(maxSize = 960, videoBitRate = 1_500_000, maxFps = 20),
-    L1(maxSize = 1600, videoBitRate = 2_400_000, maxFps = 20),
-    L2(maxSize = 1600, videoBitRate = 3_500_000, maxFps = 30),
+    L1(maxSize = 1600, videoBitRate = 2_400_000, maxFps = 24),
+    L2(maxSize = 1920, videoBitRate = 3_500_000, maxFps = 30),
     L3(maxSize = 0, videoBitRate = 5_000_000, maxFps = 60);
 
     fun applyTo(base: ScrcpyConfig): ScrcpyConfig = base.copy(
@@ -279,37 +279,43 @@ internal class AdaptiveBitrateController(
         private const val DEFAULT_SAMPLE_STEP_MS = 1_000L
         private const val MAX_SAMPLE_STEP_MS = 2_000L
 
-        val ULTRA_RES_BITRATES = intArrayOf(2_400_000, 3_500_000, 5_000_000, 8_000_000, 12_000_000)
-        val HIGH_RES_BITRATES = intArrayOf(1_200_000, 1_800_000, 2_400_000, 3_500_000, 5_000_000, 8_000_000)
+        val ULTRA_RES_BITRATES = intArrayOf(3_500_000, 5_000_000, 8_000_000, 12_000_000)
+        val HIGH_RES_BITRATES = intArrayOf(2_400_000, 3_500_000, 4_500_000, 6_000_000, 8_000_000)
+        val MID_RES_BITRATES = intArrayOf(1_200_000, 1_800_000, 2_400_000, 3_500_000)
         val LOW_RES_BITRATES = intArrayOf(1_000_000, 1_500_000, 2_000_000)
 
         private fun tierKey(level: AbrLevel): String = when (level) {
             AbrLevel.L0 -> "960"
-            AbrLevel.L1, AbrLevel.L2 -> "1600"
+            AbrLevel.L1 -> "1600"
+            AbrLevel.L2 -> "1920"
             AbrLevel.L3 -> "orig"
         }
 
         private fun tierKeyForMaxSize(maxSize: Int): String = when {
             maxSize == 0 -> "orig"
             maxSize <= AbrLevel.L0.maxSize -> "960"
-            else -> "1600"
+            maxSize <= AbrLevel.L1.maxSize -> "1600"
+            else -> "1920"
         }
 
         private fun ladderFor(level: AbrLevel): IntArray = when (level) {
             AbrLevel.L0 -> LOW_RES_BITRATES
-            AbrLevel.L1, AbrLevel.L2 -> HIGH_RES_BITRATES
+            AbrLevel.L1 -> MID_RES_BITRATES
+            AbrLevel.L2 -> HIGH_RES_BITRATES
             AbrLevel.L3 -> ULTRA_RES_BITRATES
         }
 
         private fun nextDowngradeLevel(level: AbrLevel): AbrLevel? = when (level) {
-            AbrLevel.L3 -> AbrLevel.L1
-            AbrLevel.L2, AbrLevel.L1 -> AbrLevel.L0
+            AbrLevel.L3 -> AbrLevel.L2
+            AbrLevel.L2 -> AbrLevel.L1
+            AbrLevel.L1 -> AbrLevel.L0
             AbrLevel.L0 -> null
         }
 
         private fun nextUpgradeLevel(level: AbrLevel): AbrLevel? = when (level) {
             AbrLevel.L0 -> AbrLevel.L1
-            AbrLevel.L1, AbrLevel.L2 -> AbrLevel.L3
+            AbrLevel.L1 -> AbrLevel.L2
+            AbrLevel.L2 -> AbrLevel.L3
             AbrLevel.L3 -> null
         }
 
@@ -328,7 +334,7 @@ internal class AdaptiveBitrateController(
             if (probe == null) return AbrLevel.L2
             return when {
                 probe.received == probe.total && probe.rttP95Ms < 25.0 -> AbrLevel.L3
-                probe.received == probe.total && probe.rttP95Ms < 100.0 -> AbrLevel.L2
+                probe.received >= 98 && probe.rttP95Ms < 100.0 -> AbrLevel.L2
                 probe.received >= 95 && probe.rttP95Ms < 160.0 -> AbrLevel.L1
                 else -> AbrLevel.L0
             }
