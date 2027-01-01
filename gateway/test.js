@@ -310,3 +310,77 @@ function testAimdRateAndGentleRecovery() {
   assert.equal(records[2].limit, 3550)
 }
 testAimdRateAndGentleRecovery()
+
+// Ensure PROBE is echoed even during an unready or active session (from a different port),
+// and that an unready session resets after 25s without blocking subsequent connections.
+function testProbeAndUnreadyTimeout() {
+  const {EventEmitter} = require('events')
+  const udp = Object.assign(new EventEmitter(), {bind() {}, close() {}})
+  const sent = [], sockets = [], resets = []
+  udp.send = (msg, port, ip) => sent.push({msg, port, ip})
+  const net = {...require('net'), connect() {
+    const socket = Object.assign(new EventEmitter(), {destroy() {}})
+    sockets.push(socket)
+    return socket
+  }}
+  let tick, wallMs = 1000, now = 0
+  const records = []
+  const mocks = {
+    net, dgram: {createSocket: () => udp},
+    child_process: {execFileSync: (...args) => {
+      const command = args[1]
+      if (command.includes('shell')) return command[1] === '127.0.0.1:16416' ? 'scrcpy_00000001' : ''
+      return command.includes('get-state') ? 'device' : '12103'
+    }},
+    '@subspace/reed-solomon-erasure.wasm': {
+      ReedSolomonErasure: {fromCurrentDirectory: () => ({then: serve => serve({encode() { return 0 }})})}
+    }
+  }
+  const peer = {address: '100.64.0.2', port: 1234}
+  const otherPort = {address: '100.64.0.2', port: 1235}
+  const source = require('fs').readFileSync(require.resolve('./gateway'), 'utf8')
+  const context = {
+    require: name => mocks[name] || require(name), Buffer, Date: {now: () => wallMs},
+    performance: {now: () => now},
+    console: {log(...args) {
+      const line = args[0]
+      if (typeof line === 'string' && line.startsWith('{')) {
+        const event = JSON.parse(line)
+        if (event.event === 'videoStats') records.push(event)
+      } else if (line === 'session reset:') {
+        resets.push(args[1])
+      }
+    }, warn() {}},
+    process: {env: {}, argv: ['node','gateway.js','0.0.0.0','auto'], on() {}},
+    setTimeout() {}, clearTimeout() {}, setInterval(fn) { tick = fn }, clearInterval() {}
+  }
+  require('vm').runInNewContext(source, context)
+  const probe = Buffer.from('PROBE 00000002 0'.padEnd(1168))
+  // 1. Unready session (HELLO sent, dummy byte not received yet) still echoes PROBE from peer.
+  udp.emit('message', Buffer.from('HELLO 00000001 ' + 'a'.repeat(32)), peer)
+  udp.emit('message', probe, peer)
+  assert.equal(sent.length, 1)
+  assert.deepEqual(sent[0], {msg: probe, port: peer.port, ip: peer.address})
+  // 2. Unready session automatically resets after 25s.
+  wallMs += 25000
+  tick()
+  assert.equal(resets.length, 0)
+  wallMs += 1
+  tick()
+  assert.deepEqual(resets, ['ready timeout'])
+  assert.equal(records.length, 1)
+  assert.equal(records[0].kind, 'summary')
+  assert.equal(records[0].sessionNo, 1)
+  // 3. Active ready session still echoes PROBE from another source port without resetting.
+  sent.length = 0
+  udp.emit('message', Buffer.from('HELLO 00000001 ' + 'b'.repeat(32)), peer)
+  sockets[1].emit('data', Buffer.from([0]))
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].msg, 'READY ' + 'b'.repeat(32))
+  udp.emit('message', probe, otherPort)
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[1], {msg: probe, port: otherPort.port, ip: otherPort.address})
+  assert.deepEqual(resets, ['ready timeout'])
+  assert.equal(records.length, 1)
+}
+testProbeAndUnreadyTimeout()
