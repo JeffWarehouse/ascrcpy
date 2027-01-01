@@ -197,6 +197,7 @@
     <string name="stream_quality_clear">Clear</string>
     <string name="stream_quality_data_saver">Data saver</string>
     <string name="stream_quality_original">Original</string>
+    <string name="stream_quality_text_clear">Text clear</string>
     <string name="stream_quality_details">Up to %1$d px on the long edge · %2$d Mbps · up to %3$d fps</string>
     <string name="stream_quality_original_details">Native device resolution · High bitrate</string>
     <string name="stream_audio_title">Forward device audio</string>

@@ -109,6 +109,7 @@ internal fun StreamSettingsCard(
                         StreamQuality.CLEAR -> R.string.stream_quality_clear
                         StreamQuality.DATA_SAVER -> R.string.stream_quality_data_saver
                         StreamQuality.ORIGINAL -> R.string.stream_quality_original
+                        StreamQuality.TEXT_CLEAR -> R.string.stream_quality_text_clear
                       }),
                       style = MaterialTheme.typography.titleSmall,
                       fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
