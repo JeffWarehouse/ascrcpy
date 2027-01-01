@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.util.Log
 import android.view.MotionEvent
 import android.view.Surface
 import androidx.annotation.StringRes
@@ -35,6 +36,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -950,19 +953,36 @@ internal data class TouchCommand(
 internal class SerialTouchDispatcher(
   private val scope: CoroutineScope,
   capacity: Int = 256,
+  private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+  private val logIntervalMs: Long = 5_000L,
+  private val slowWriteThresholdMs: Long = 50L,
+  private val logger: (String) -> Unit = { Log.i("UdpGateway", it) },
   private val send: suspend (Int, Long, Int, Int, Float) -> Unit,
 ) {
   private val channel = Channel<TouchCommand>(capacity = capacity)
+  private val queueDepth = AtomicInteger()
+  private val maxQueueDepth = AtomicInteger()
+  private val enqueued = AtomicLong()
+  private val dropped = AtomicLong()
+  private val maxWriteMs = AtomicLong()
+  private val lastLogAtMs = AtomicLong(clockMs())
+  private val lastLoggedEnqueued = AtomicLong()
 
   init {
     scope.launch {
       for (cmd in channel) {
+        queueDepth.updateAndGet { maxOf(0, it - 1) }
+        val started = clockMs()
         try {
           send(cmd.action, cmd.pointerId, cmd.x, cmd.y, cmd.pressure)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (_: Exception) {
           // Keep the consumer alive if a transient write fails.
+        } finally {
+          val writeMs = maxOf(0L, clockMs() - started)
+          maxWriteMs.accumulateAndGet(writeMs, ::maxOf)
+          maybeLog(force = writeMs > slowWriteThresholdMs, reason = if (writeMs > slowWriteThresholdMs) "slow" else "interval")
         }
       }
     }
@@ -970,9 +990,46 @@ internal class SerialTouchDispatcher(
 
   fun enqueue(action: Int, pointerId: Long, x: Int, y: Int, pressure: Float) {
     val cmd = TouchCommand(action, pointerId, x, y, pressure)
-    if (channel.trySend(cmd).isFailure && isReleaseOrCancel(action)) {
-      scope.launch { runCatching { channel.send(cmd) } }
+    if (channel.trySend(cmd).isSuccess) {
+      enqueued.incrementAndGet()
+      val depth = queueDepth.incrementAndGet()
+      maxQueueDepth.accumulateAndGet(depth, ::maxOf)
+      return
     }
+    if (isReleaseOrCancel(action)) {
+      enqueued.incrementAndGet()
+      scope.launch {
+        val depth = queueDepth.incrementAndGet()
+        maxQueueDepth.accumulateAndGet(depth, ::maxOf)
+        runCatching { channel.send(cmd) }.onFailure {
+          queueDepth.updateAndGet { maxOf(0, it - 1) }
+        }
+      }
+    } else {
+      dropped.incrementAndGet()
+      maybeLog(force = true, reason = "drop")
+    }
+  }
+
+  private fun maybeLog(force: Boolean, reason: String) {
+    val now = clockMs()
+    val totalEnqueued = enqueued.get()
+    if (!force) {
+      val prev = lastLogAtMs.get()
+      if (now - prev < logIntervalMs || totalEnqueued == lastLoggedEnqueued.get()) return
+      if (!lastLogAtMs.compareAndSet(prev, now)) return
+    } else if (reason == "drop" && dropped.get() > 1L && now - lastLogAtMs.get() < 1_000L) {
+      return
+    } else {
+      lastLogAtMs.set(now)
+    }
+    lastLoggedEnqueued.set(totalEnqueued)
+    val depthMax = maxQueueDepth.getAndSet(queueDepth.get())
+    val writeMax = maxWriteMs.getAndSet(0L)
+    logger(
+      "touchStats reason=$reason enqueued=$totalEnqueued dropped=${dropped.get()} " +
+        "maxQueueDepth=$depthMax maxWriteMs=$writeMax",
+    )
   }
 
   fun close() {

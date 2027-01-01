@@ -160,7 +160,9 @@ class ScrcpyClient internal constructor(
             } else {
                 UdpVideoSource(udp, meter, trace = ::trace) {
                     trace("Requesting video reset")
+                    val started = monotonicMs()
                     writer.resetVideo()
+                    trace("Requesting video reset done resetMs=${monotonicMs() - started}")
                 }
             }
             videoJob = scope!!.launch {
