@@ -105,6 +105,7 @@ internal fun StreamSettingsCard(
                   ) {
                     Text(
                       stringResource(when (quality) {
+                        StreamQuality.AUTO -> R.string.stream_quality_auto
                         StreamQuality.SMOOTH -> R.string.stream_quality_smooth
                         StreamQuality.CLEAR -> R.string.stream_quality_clear
                         StreamQuality.DATA_SAVER -> R.string.stream_quality_data_saver
@@ -118,10 +119,10 @@ internal fun StreamSettingsCard(
                     SelectionDot(selected = selected)
                   }
                   Text(
-                    if (quality == StreamQuality.ORIGINAL) {
-                      stringResource(R.string.stream_quality_original_details)
-                    } else {
-                      stringResource(
+                    when (quality) {
+                      StreamQuality.AUTO -> stringResource(R.string.stream_quality_auto_details)
+                      StreamQuality.ORIGINAL -> stringResource(R.string.stream_quality_original_details)
+                      else -> stringResource(
                         R.string.stream_quality_details,
                         quality.config.maxSize,
                         quality.config.videoBitRate / 1_000_000,

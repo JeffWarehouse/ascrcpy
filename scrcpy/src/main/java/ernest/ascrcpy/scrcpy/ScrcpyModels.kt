@@ -9,6 +9,8 @@ data class ScrcpyConfig(
     /** Null disables the experimental UDP video gateway. */
     val udpGatewayHost: String? = null,
     val udpGatewayPort: Int = 41690,
+    /** Enables adaptive bitrate switching when using the UDP video gateway. */
+    val adaptiveBitrate: Boolean = false,
 ) {
     init {
         require(maxSize >= 0)

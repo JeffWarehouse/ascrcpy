@@ -174,7 +174,7 @@ function serve(rs) {
       window.idrDiscardPackets += queue.length
       queue = []
       idrCache = null
-    } else if (queue.length * 1152 > Math.max(limit * 180, 2000 * 180)) {
+    } else if (queue.length * 1152 > Math.max(limit * 180, 120_000)) {
       window.droppedFrames++
       dropped++ // a gap in frame numbers triggers a controlled reset
       return

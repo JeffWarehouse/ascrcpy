@@ -19,22 +19,28 @@ Android extracts them to an executable native library directory; they are run as
 Tailcat's upstream repository documents its other dependencies and their licenses. AScrcpy uses
 Tailcat only as a loopback TCP forwarder; the ADB and scrcpy implementations remain separate.
 
-## scrcpy-server 4.0
+## scrcpy-server 4.0 (patched)
 
-AScrcpy redistributes the unmodified `scrcpy-server` version 4.0 binary from the application assets.
-The file is byte-identical to the artifact published by the scrcpy project.
+AScrcpy redistributes a minimally patched `scrcpy-server` version 4.0 binary from the application
+assets. It is built from official `Genymobile/scrcpy` tag `v4.0` with a single control-message patch
+adding dynamic video bitrate updates (`TYPE_SET_VIDEO_BITRATE = 22` via
+`MediaCodec.setParameters(PARAMETER_KEY_VIDEO_BITRATE)`).
 
 - Project: <https://github.com/Genymobile/scrcpy>
-- Tag: `v4.0`
+- Base tag: `v4.0` (tag object `9c0c299ea2628d858012f66371eb2fc70988ba07`, commit `2322868e9e256eb5fce0b3d659ab2a409f29bae1`)
+- Local patch: [`patches/scrcpy-v4.0-dynamic-bitrate.patch`](patches/scrcpy-v4.0-dynamic-bitrate.patch)
+- Build method: upstream `server/build_without_gradle.sh` (`ANDROID_PLATFORM=36`, `ANDROID_BUILD_TOOLS=36.0.0`, `SCRCPY_DEBUG=false`, `SCRCPY_VERSION_NAME=4.0`)
 - Copyright: Copyright (C) 2018 Genymobile, Copyright (C) 2018-2026 Romain Vimont, and scrcpy contributors
 - License: Apache License, Version 2.0
 - License text: <https://github.com/Genymobile/scrcpy/blob/v4.0/LICENSE>
-- Corresponding source: <https://github.com/Genymobile/scrcpy/tree/v4.0>
-- Binary SHA-256: `84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a`
+- Corresponding source: <https://github.com/Genymobile/scrcpy/tree/v4.0> + [`patches/scrcpy-v4.0-dynamic-bitrate.patch`](patches/scrcpy-v4.0-dynamic-bitrate.patch)
+- Patched binary SHA-256: `8f689b006d14f158bbc711fa151a314203fd03f3a5a2eac1879dbe1dde501628`
+- Upstream official `v4.0` reference binary SHA-256: `84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a`
 
 The whole scrcpy repository, client and server alike, is licensed under the Apache License 2.0.
-Redistributing this binary therefore requires keeping the copyright and license notices above, and
-offering the corresponding source, which this file and the project repository do.
+Redistributing this modified binary therefore requires keeping the copyright and license notices
+above, stating prominently that the server was modified, and offering the corresponding source and
+patch, which this file and the project repository do.
 
 ### Scope of reuse
 

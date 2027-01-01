@@ -39,7 +39,7 @@ for n in 5554 5556; do
 done
 matches 5554 AScrcpyLab && matches 5556 LabTarget || exit 1
 port=$(adb -s emulator-5556 forward tcp:0 tcp:5555)
-node local.cjs "${1:-lan}" "$port" > "$out/lab.log" 2>&1 &
+LAB_SCHEDULE="${LAB_SCHEDULE:-}" node local.cjs "${1:-lan}" "$port" > "$out/lab.log" 2>&1 &
 server=$!
 for i in {1..50}; do grep -q LAB_READY "$out/lab.log" && break; sleep .2; done
 grep -q LAB_READY "$out/lab.log" && kill -0 "$server" || exit 1

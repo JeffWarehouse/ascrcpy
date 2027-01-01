@@ -7,7 +7,8 @@ const serial = 'emulator-5556'
 if (cp.execFileSync('adb', ['-s', serial, 'emu', 'avd', 'name'], {encoding:'utf8'}).split(/\r?\n/)[0] !== 'LabTarget')
   throw Error('LabTarget required')
 const [profile, adbPort] = process.argv.slice(2)
-const relay = require('./proxy').start({host:'127.0.0.1', port:41691, adbPort:Number(adbPort), profile})
+const schedule = process.env.LAB_SCHEDULE || null
+const relay = require('./proxy').start({host:'127.0.0.1', port:41691, adbPort:Number(adbPort), profile, schedule})
 const http = require('node:http')
 const page = require('node:fs').readFileSync(path.join(__dirname, 'latency/target.html'))
 const pageServer = http.createServer((req,res) => {
@@ -32,7 +33,7 @@ dgram.createSocket = (...args) => {
 }
 process.env.ADB = 'adb'
 process.argv = ['node', 'gateway.js', '0.0.0.0', 'auto', '41691', serial]
-const timer = setInterval(() => console.log(JSON.stringify({event:'labLink',tsMs:Date.now(),...relay.down.stats,...relay.stats})),1000)
+const timer = setInterval(() => console.log(JSON.stringify({event:'labLink',tsMs:Date.now(),profile:relay.currentProfile,...relay.down.stats,...relay.stats})),1000)
 require('../../gateway/gateway.js')
 function stopLab() {
   clearInterval(timer)

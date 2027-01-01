@@ -193,11 +193,13 @@
     <string name="orientation_lock_landscape">锁横屏</string>
     <string name="stream_settings_title">投屏参数</string>
     <string name="stream_settings_next_session">设置在下次开始投屏时生效。</string>
+    <string name="stream_quality_auto">智能自动</string>
     <string name="stream_quality_smooth">流畅</string>
     <string name="stream_quality_clear">清晰</string>
     <string name="stream_quality_data_saver">省流</string>
     <string name="stream_quality_original">原画</string>
     <string name="stream_quality_text_clear">文字清晰</string>
+    <string name="stream_quality_auto_details">按网络状况自动调节画质与码率</string>
     <string name="stream_quality_details">长边最高 %1$d px · %2$d Mbps · 最高 %3$d fps</string>
     <string name="stream_quality_original_details">设备原始分辨率 · 高码率</string>
     <string name="stream_audio_title">转发被控设备音频</string>

@@ -10,7 +10,12 @@ import kotlinx.coroutines.ensureActive
 
 internal fun monotonicMs() = System.nanoTime() / 1_000_000L
 
-internal class UdpSession(val socket: DatagramSocket, val token: ByteArray, val key: String) : Closeable {
+internal class UdpSession(
+    val socket: DatagramSocket,
+    val token: ByteArray,
+    val key: String,
+    val probeResult: UdpProbeResult? = null,
+) : Closeable {
     fun send(text: String) {
         val bytes = text.toByteArray()
         socket.send(DatagramPacket(bytes, bytes.size))
@@ -147,6 +152,7 @@ internal class UdpVideoSource(
                     lastFrameAtMs = lastFrame,
                     recoveryStartedAtMs = recoveryStarted,
                     synced = buffer.isSynced,
+                    unsyncedSinceMs = unsyncedSince,
                 ),
             )
             if (now - reportTime >= 1000) {

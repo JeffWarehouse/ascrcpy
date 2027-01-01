@@ -187,8 +187,9 @@ function testSessionReset(badChunk) {
   tick()
   assert.equal(records[6].limit, 500)
   assert.equal(records[6].datagrams, 3)
-  // Drop threshold floor protects normal P-frames even when limit=500 (max(500*180, 2000*180)=360000 bytes).
-  sockets[1].emit('data', Buffer.concat(Array(80).fill(frame))) // 320 * 1152 = 368640 > 360000 -> last frame dropped
+  // Drop threshold clamps queue backlog even when limit=500 (max(500*180, 120_000)=120_000 bytes -> ~240ms).
+  // 27 P-frames * 4 shards = 108 packets; 108 * 1152 = 124416 > 120000 -> 28th frame dropped.
+  sockets[1].emit('data', Buffer.concat(Array(28).fill(frame)))
   assert.equal(records[6].limit, 500)
   now = 6000
   tick()
