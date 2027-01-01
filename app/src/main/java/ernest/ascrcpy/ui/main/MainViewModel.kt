@@ -947,22 +947,26 @@ internal data class TouchCommand(
 )
 
 /**
- * Serializes touch control messages on a single consumer coroutine over a bounded [Channel] so
- * high-frequency MOVE events cannot overtake or race with UP/CANCEL events.
+ * Serializes touch control messages on a single consumer coroutine over a lock-protected bounded
+ * queue and coalesces consecutive ACTION_MOVE events per pointerId while never silently dropping
+ * discrete touch events (DOWN/POINTER_DOWN/UP/POINTER_UP/CANCEL).
  */
 internal class SerialTouchDispatcher(
   private val scope: CoroutineScope,
-  capacity: Int = 256,
+  private val capacity: Int = 256,
   private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
   private val logIntervalMs: Long = 5_000L,
   private val slowWriteThresholdMs: Long = 50L,
   private val logger: (String) -> Unit = { Log.i("UdpGateway", it) },
   private val send: suspend (Int, Long, Int, Int, Float) -> Unit,
 ) {
-  private val channel = Channel<TouchCommand>(capacity = capacity)
-  private val queueDepth = AtomicInteger()
+  private val lock = Any()
+  private val queue = ArrayDeque<TouchCommand>()
+  private var closed = false
+  private val signal = Channel<Unit>(Channel.CONFLATED)
   private val maxQueueDepth = AtomicInteger()
   private val enqueued = AtomicLong()
+  private val coalesced = AtomicLong()
   private val dropped = AtomicLong()
   private val maxWriteMs = AtomicLong()
   private val lastLogAtMs = AtomicLong(clockMs())
@@ -970,8 +974,13 @@ internal class SerialTouchDispatcher(
 
   init {
     scope.launch {
-      for (cmd in channel) {
-        queueDepth.updateAndGet { maxOf(0, it - 1) }
+      while (true) {
+        val cmd = nextCommand()
+        if (cmd == null) {
+          val received = signal.receiveCatching()
+          if (received.isClosed && isEmpty()) break
+          continue
+        }
         val started = clockMs()
         try {
           send(cmd.action, cmd.pointerId, cmd.x, cmd.y, cmd.pressure)
@@ -988,25 +997,56 @@ internal class SerialTouchDispatcher(
     }
   }
 
+  private fun nextCommand(): TouchCommand? = synchronized(lock) { queue.removeFirstOrNull() }
+
+  private fun isEmpty(): Boolean = synchronized(lock) { queue.isEmpty() }
+
   fun enqueue(action: Int, pointerId: Long, x: Int, y: Int, pressure: Float) {
     val cmd = TouchCommand(action, pointerId, x, y, pressure)
-    if (channel.trySend(cmd).isSuccess) {
-      enqueued.incrementAndGet()
-      val depth = queueDepth.incrementAndGet()
-      maxQueueDepth.accumulateAndGet(depth, ::maxOf)
-      return
-    }
-    if (isReleaseOrCancel(action)) {
-      enqueued.incrementAndGet()
-      scope.launch {
-        val depth = queueDepth.incrementAndGet()
-        maxQueueDepth.accumulateAndGet(depth, ::maxOf)
-        runCatching { channel.send(cmd) }.onFailure {
-          queueDepth.updateAndGet { maxOf(0, it - 1) }
+    var didDrop = false
+    val accepted = synchronized(lock) {
+      if (closed) return@synchronized false
+      if (action == MotionEvent.ACTION_MOVE) {
+        // Coalesce into the trailing contiguous MOVE run for the same pointerId to preserve
+        // causal order across multi-touch and discrete events.
+        for (i in queue.size - 1 downTo 0) {
+          val existing = queue[i]
+          if (existing.action != MotionEvent.ACTION_MOVE) break
+          if (existing.pointerId == pointerId) {
+            queue[i] = cmd
+            coalesced.incrementAndGet()
+            enqueued.incrementAndGet()
+            return@synchronized true
+          }
+        }
+        if (queue.size >= capacity) {
+          didDrop = true
+          dropped.incrementAndGet()
+          return@synchronized false
+        }
+        queue.addLast(cmd)
+        enqueued.incrementAndGet()
+        maxQueueDepth.accumulateAndGet(queue.size, ::maxOf)
+        return@synchronized true
+      }
+      // Never silently drop discrete events (DOWN, POINTER_DOWN, UP, POINTER_UP, CANCEL).
+      if (queue.size >= capacity) {
+        val oldestMoveIdx = queue.indexOfFirst { it.action == MotionEvent.ACTION_MOVE }
+        if (oldestMoveIdx >= 0) {
+          queue.removeAt(oldestMoveIdx)
+          dropped.incrementAndGet()
+          didDrop = true
         }
       }
-    } else {
-      dropped.incrementAndGet()
+      queue.addLast(cmd)
+      enqueued.incrementAndGet()
+      maxQueueDepth.accumulateAndGet(queue.size, ::maxOf)
+      true
+    }
+    if (accepted) {
+      signal.trySend(Unit)
+    }
+    if (didDrop) {
       maybeLog(force = true, reason = "drop")
     }
   }
@@ -1024,22 +1064,19 @@ internal class SerialTouchDispatcher(
       lastLogAtMs.set(now)
     }
     lastLoggedEnqueued.set(totalEnqueued)
-    val depthMax = maxQueueDepth.getAndSet(queueDepth.get())
+    val currentDepth = synchronized(lock) { queue.size }
+    val depthMax = maxQueueDepth.getAndSet(currentDepth)
     val writeMax = maxWriteMs.getAndSet(0L)
     logger(
-      "touchStats reason=$reason enqueued=$totalEnqueued dropped=${dropped.get()} " +
+      "touchStats reason=$reason enqueued=$totalEnqueued coalesced=${coalesced.get()} dropped=${dropped.get()} " +
         "maxQueueDepth=$depthMax maxWriteMs=$writeMax",
     )
   }
 
   fun close() {
-    channel.close()
+    synchronized(lock) { closed = true }
+    signal.close()
   }
-
-  private fun isReleaseOrCancel(action: Int): Boolean =
-    action == MotionEvent.ACTION_UP ||
-      action == MotionEvent.ACTION_POINTER_UP ||
-      action == MotionEvent.ACTION_CANCEL
 }
 
 internal const val DEFAULT_CLEAR_INPUT_COUNT = 40

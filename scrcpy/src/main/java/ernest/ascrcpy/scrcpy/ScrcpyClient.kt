@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -155,14 +156,31 @@ class ScrcpyClient internal constructor(
             val writer = ControlMessageWriter(control)
             controller = writer
             val meter = VideoMeter(udp != null)
+            val resetRequests = if (udp != null) Channel<Unit>(Channel.CONFLATED) else null
+            val resetJob = resetRequests?.let { requests ->
+                scope!!.launch {
+                    for (ignored in requests) {
+                        if (generation != sessionGeneration) break
+                        trace("Requesting video reset")
+                        val started = monotonicMs()
+                        try {
+                            writer.resetVideo()
+                            trace("Requesting video reset done resetMs=${monotonicMs() - started}")
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            if (generation == sessionGeneration) {
+                                trace("Requesting video reset failed: ${error.javaClass.simpleName}")
+                            }
+                        }
+                    }
+                }
+            }
             val source = if (udp == null) {
                 TcpVideoSource(checkNotNull(videoChannel))
             } else {
                 UdpVideoSource(udp, meter, trace = ::trace) {
-                    trace("Requesting video reset")
-                    val started = monotonicMs()
-                    writer.resetVideo()
-                    trace("Requesting video reset done resetMs=${monotonicMs() - started}")
+                    resetRequests?.trySend(Unit)
                 }
             }
             videoJob = scope!!.launch {
@@ -208,6 +226,8 @@ class ScrcpyClient internal constructor(
                     }
                 } finally {
                     sampler.cancel()
+                    resetRequests?.close()
+                    resetJob?.cancel()
                     if (videoDecoder === decoder) {
                         videoDecoder = null
                     }

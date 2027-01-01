@@ -37,6 +37,7 @@ class StreamSettingsTest {
       StreamQuality.CLEAR to ScrcpyConfig(maxSize = 1920, videoBitRate = 8_000_000, maxFps = 60),
       StreamQuality.DATA_SAVER to ScrcpyConfig(maxSize = 960, videoBitRate = 2_000_000, maxFps = 30),
       StreamQuality.ORIGINAL to ScrcpyConfig(maxSize = 0, videoBitRate = 16_000_000, maxFps = 60),
+      StreamQuality.TEXT_CLEAR to ScrcpyConfig(maxSize = 1600, videoBitRate = 2_000_000, maxFps = 24),
     )
     assertEquals(StreamQuality.entries.toSet(), videoConfigs.keys)
     for ((quality, videoConfig) in videoConfigs) {
@@ -74,6 +75,16 @@ class StreamSettingsTest {
 
     assertEquals("original", preferences.getString("stream_quality_v1", null))
     assertEquals(original, StreamSettingsStore(preferences).load())
+  }
+
+  @Test
+  fun textClearQualityRoundTripsWithItsStablePreferenceValue() {
+    val preferences = TestPreferences()
+    val textClear = StreamSettings(StreamQuality.TEXT_CLEAR, audioEnabled = true)
+    StreamSettingsStore(preferences).save(textClear)
+
+    assertEquals("text_clear", preferences.getString("stream_quality_v1", null))
+    assertEquals(textClear, StreamSettingsStore(preferences).load())
   }
 
   @Test

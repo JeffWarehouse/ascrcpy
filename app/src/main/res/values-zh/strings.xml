@@ -197,6 +197,7 @@
     <string name="stream_quality_clear">清晰</string>
     <string name="stream_quality_data_saver">省流</string>
     <string name="stream_quality_original">原画</string>
+    <string name="stream_quality_text_clear">文字清晰</string>
     <string name="stream_quality_details">长边最高 %1$d px · %2$d Mbps · 最高 %3$d fps</string>
     <string name="stream_quality_original_details">设备原始分辨率 · 高码率</string>
     <string name="stream_audio_title">转发被控设备音频</string>

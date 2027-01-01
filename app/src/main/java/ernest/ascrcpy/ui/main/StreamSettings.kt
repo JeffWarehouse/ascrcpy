@@ -8,6 +8,7 @@ enum class StreamQuality(val preferenceValue: String, internal val config: Scrcp
   CLEAR("clear", ScrcpyConfig()),
   DATA_SAVER("data_saver", ScrcpyConfig(maxSize = 960, videoBitRate = 2_000_000, maxFps = 30)),
   ORIGINAL("original", ScrcpyConfig(maxSize = 0, videoBitRate = 16_000_000, maxFps = 60)),
+  TEXT_CLEAR("text_clear", ScrcpyConfig(maxSize = 1600, videoBitRate = 2_000_000, maxFps = 24)),
 }
 
 data class StreamSettings(

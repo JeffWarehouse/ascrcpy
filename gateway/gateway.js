@@ -39,22 +39,28 @@ function serve(rs) {
   let lastPacketSentAt = 0
   let seq = 0, frames = 0, keys = 0, dropped = 0, limit = 4000 // bytes/ms, 32 Mbps
   let queue = [], budget = 0, previous = performance.now()
+  let idrCache = null
   // Only ASV1 sends are counted. Keep timestamps off the wire (Buffer properties).
   let sessionNo = 0, started, sampled, window, totals
   let sendErrorTotal = 0, reportedSendErrors = 0, lastSendErrorCode = null
   function counters() {
     return {droppedFrames: 0, idrDiscardPackets: 0, sentBytes: 0, datagrams: 0,
-      rsMs: 0, maxQueueAgeMs: 0, lossBps: null, reports: 0}
+      nackRetransmits: 0, rsMs: 0, maxQueueAgeMs: 0, lossBps: null, reports: 0}
   }
   function queueAge(now) {
-    return queue.length ? Math.max(0, Math.floor(now - queue[0].queuedAt)) : 0
+    if (!queue.length) return 0
+    let oldest = queue[0].queuedAt
+    for (let i = 1; i < queue.length; i++) {
+      if (queue[i].queuedAt < oldest) oldest = queue[i].queuedAt
+    }
+    return Math.max(0, Math.floor(now - oldest))
   }
   function observeQueue(now) {
     window.maxQueueAgeMs = Math.max(window.maxQueueAgeMs, queueAge(now))
   }
   function logStats(now, summary = false) {
     observeQueue(now)
-    for (const name of ['droppedFrames', 'idrDiscardPackets', 'sentBytes', 'datagrams', 'rsMs', 'reports']) {
+    for (const name of ['droppedFrames', 'idrDiscardPackets', 'sentBytes', 'datagrams', 'nackRetransmits', 'rsMs', 'reports']) {
       totals[name] += window[name]
     }
     totals.maxQueueAgeMs = Math.max(totals.maxQueueAgeMs, window.maxQueueAgeMs)
@@ -113,6 +119,8 @@ function serve(rs) {
     ready = false
     lastPacketSentAt = 0
     queue = []
+    idrCache = null
+    limit = 4000
     frames = keys = dropped = 0
     sendErrorTotal = 0
     reportedSendErrors = 0
@@ -165,7 +173,8 @@ function serve(rs) {
       observeQueue(performance.now())
       window.idrDiscardPackets += queue.length
       queue = []
-    } else if (queue.length * 1152 > limit * 180) {
+      idrCache = null
+    } else if (queue.length * 1152 > Math.max(limit * 180, 2000 * 180)) {
       window.droppedFrames++
       dropped++ // a gap in frame numbers triggers a controlled reset
       return
@@ -173,6 +182,13 @@ function serve(rs) {
     const packets = packetize(timedRs, session.token, frame)
     const queuedAt = performance.now()
     for (const packet of packets) packet.queuedAt = queuedAt
+    if (frame.config) {
+      const shards = new Map()
+      for (const packet of packets) {
+        shards.set(packet.readUInt16BE(48) + ':' + packet[50], {packet, count: 0})
+      }
+      idrCache = {number: frame.number, totalPackets: packets.length, retransmitTotal: 0, shards}
+    }
     queue = queue.concat(packets)
   })
   function sendReady() {
@@ -253,13 +269,41 @@ function serve(rs) {
       return
     }
     if (text === 'STOP ' + session.key) return resetSession('client stopped')
+    const nack = /^NACK ([0-9a-f]{32}) (\d{1,10}) (\d{1,5}) (\d{1,2}(?:,\d{1,2}){0,14})$/.exec(text)
+    if (ready && nack && nack[1] === session.key) {
+      const frameNumber = +nack[2]
+      const base = +nack[3]
+      if (idrCache && frameNumber === idrCache.number) {
+        const cap = Math.min(32, idrCache.totalPackets)
+        const requested = nack[4].split(',')
+        const toInsert = []
+        const now = performance.now()
+        for (const raw of requested) {
+          if (idrCache.retransmitTotal + toInsert.length >= cap) break
+          const entry = idrCache.shards.get(base + ':' + (+raw))
+          if (!entry || entry.count >= 2) continue
+          entry.count++
+          const copy = Buffer.from(entry.packet)
+          copy.queuedAt = now
+          toInsert.push(copy)
+        }
+        if (toInsert.length) {
+          idrCache.retransmitTotal += toInsert.length
+          window.nackRetransmits += toInsert.length
+          queue.unshift(...toInsert)
+        }
+      }
+      return
+    }
     const report = /^REPORT ([0-9a-f]{32}) (\d{1,5})$/.exec(text)
     if (ready && report && report[1] === session.key && +report[2] <= 10000) {
       last = Date.now()
       window.lossBps = +report[2]
       window.reports++
       const loss = +report[2] / 100
-      limit = loss > 8 ? 3000 : 4000
+      if (loss > 15) limit = Math.max(500, Math.floor(limit * 0.6))
+      else if (loss > 3) limit = Math.max(500, Math.floor(limit * 0.8))
+      else if (loss === 0 && limit < 4000) limit = Math.min(4000, limit + 250)
       if (loss > 0) console.log('loss %', loss)
     }
   })
