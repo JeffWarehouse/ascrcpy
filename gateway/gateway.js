@@ -148,6 +148,9 @@ function serve(rs) {
       if (!session) return          // 空闲且没有会话：端口保持常开，不退出
       return resetSession('idle')
     }
+    if (session && !ready && Date.now() - session.startedAt > 25000) {
+      return resetSession('ready timeout')
+    }
     const now = performance.now()
     if (session) {
       if (queue.length) observeQueue(now)
@@ -251,7 +254,7 @@ function serve(rs) {
       console.log('peer', peerAddr ? 'relocked' : 'locked', from.address)
       peerAddr = from.address
     }
-    if (!session && probe) return sendDatagram(msg, from.port, peerAddr)
+    if (probe && (!session || !ready || from.port !== session.port)) return sendDatagram(msg, from.port, peerAddr)
     if (!session) {
       if (!hello) return
       session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port, startedAt: Date.now()}
