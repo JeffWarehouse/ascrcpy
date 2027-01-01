@@ -42,6 +42,7 @@ function serve(rs) {
   let idrCache = null
   // Only ASV1 sends are counted. Keep timestamps off the wire (Buffer properties).
   let sessionNo = 0, started, sampled, window, totals
+  let reportBytes = 0, lastReportAt = 0, reportMaxQueueAgeMs = 0
   let sendErrorTotal = 0, reportedSendErrors = 0, lastSendErrorCode = null
   function counters() {
     return {droppedFrames: 0, idrDiscardPackets: 0, sentBytes: 0, datagrams: 0,
@@ -56,7 +57,9 @@ function serve(rs) {
     return Math.max(0, Math.floor(now - oldest))
   }
   function observeQueue(now) {
-    window.maxQueueAgeMs = Math.max(window.maxQueueAgeMs, queueAge(now))
+    const age = queueAge(now)
+    window.maxQueueAgeMs = Math.max(window.maxQueueAgeMs, age)
+    reportMaxQueueAgeMs = Math.max(reportMaxQueueAgeMs, age)
   }
   function logStats(now, summary = false) {
     observeQueue(now)
@@ -121,6 +124,9 @@ function serve(rs) {
     queue = []
     idrCache = null
     limit = 4000
+    reportBytes = 0
+    lastReportAt = 0
+    reportMaxQueueAgeMs = 0
     frames = keys = dropped = 0
     sendErrorTotal = 0
     reportedSendErrors = 0
@@ -155,6 +161,7 @@ function serve(rs) {
       packet.writeUInt32BE(seq, 20)
       seq = (seq + 1) >>> 0
       window.sentBytes += packet.length
+      reportBytes += packet.length
       window.datagrams++
       sendDatagram(packet, session.port, peerAddr)
       lastPacketSentAt = now
@@ -249,7 +256,9 @@ function serve(rs) {
       if (!hello) return
       session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port, startedAt: Date.now()}
       sessionNo++
-      started = sampled = performance.now()
+      started = sampled = lastReportAt = performance.now()
+      reportBytes = 0
+      reportMaxQueueAgeMs = 0
       totals = counters()
       window = counters()
       sendErrorTotal = 0
@@ -300,10 +309,19 @@ function serve(rs) {
       last = Date.now()
       window.lossBps = +report[2]
       window.reports++
+      const now = performance.now()
+      observeQueue(now)
+      const dtMs = Math.max(200, now - lastReportAt)
+      const rateBpsMs = reportBytes / dtMs
+      const activeLoad = rateBpsMs >= 500 || reportMaxQueueAgeMs >= 40
+      reportBytes = 0
+      reportMaxQueueAgeMs = 0
+      lastReportAt = now
       const loss = +report[2] / 100
       if (loss > 15) limit = Math.max(500, Math.floor(limit * 0.6))
-      else if (loss > 3) limit = Math.max(500, Math.floor(limit * 0.8))
+      else if (loss > 5 && activeLoad) limit = Math.max(500, Math.floor(limit * 0.8))
       else if (loss === 0 && limit < 4000) limit = Math.min(4000, limit + 250)
+      else if (loss <= 1.5 && limit < 4000) limit = Math.min(4000, limit + 100)
       if (loss > 0) console.log('loss %', loss)
     }
   })

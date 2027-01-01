@@ -123,6 +123,7 @@ function testSessionReset(badChunk) {
   hello()
   assert.deepEqual(sent, Array(2).fill('READY ' + 'a'.repeat(32)))
   assert.deepEqual(records.map(r => r.sessionNo), [1, 2])
+  // Idle/low-rate moderate loss (9.5%, empty queue, 0 B/ms) holds limit at 4000.
   udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 950'), peer)
   const frame = Buffer.from('00000000000000000000000400000141', 'hex')
   const idr = Buffer.from(frame)
@@ -136,20 +137,24 @@ function testSessionReset(badChunk) {
   const first = records[2]
   assert.equal(first.kind, 'second')
   assert.equal(first.lossBps, 950)
-  assert.equal(first.limit, 3200)
-  // 119 P-frames * 4 shards = 476 packets; 476 * 1152 = 548352 <= 3200 * 180 (576000), so none dropped.
+  assert.equal(first.limit, 4000)
+  // 119 P-frames * 4 shards = 476 packets; 476 * 1152 = 548352 <= 4000 * 180 (720000), so none dropped.
   assert.equal(first.queuePackets, 476)
   assert.equal(first.oldestMs, 999)
   assert.equal(first.droppedFrames, 0)
   assert.equal(first.rsMs, 29.75)
   assert.equal(sent.filter(Buffer.isBuffer).length, 285)
   sendCallbacks.pop()(Object.assign(new Error('send failed'), {code: 'EIO'}))
+  // Active load (queueAge >= 40ms observed above): 9.5% cuts 4000 -> 3200, then 3.0% deadband holds 3200.
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 950'), peer)
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 300'), peer)
   sockets[1].emit('data', idr)
   now = 2000
   tick()
+  assert.equal(records[3].limit, 3200)
   assert.equal(records[3].idrDiscardPackets, 191)
   assert.equal(records[3].sentBytes, 285 * 56)
-  assert.equal(records[3].lossBps, null)
+  assert.equal(records[3].lossBps, 300)
   assert.equal(records[3].droppedFrames, 0)
   assert.equal(records[3].sendErrors, 1)
   assert.equal(records[3].lastSendErrorCode, 'EIO')
@@ -181,7 +186,7 @@ function testSessionReset(badChunk) {
   assert.equal(records[5].nackRetransmits, 3)
   assert.equal(records[5].queuePackets, 3)
   assert.equal(records[5].datagrams, 0)
-  // AIMD: >15% cuts by 0.6x down to floor 500, >3% cuts by 0.8x, 0% recovers by +250 up to 4000.
+  // AIMD: >15% cuts by 0.6x down to floor 500, <=1.5% recovers +100, 0% recovers +250 up to 4000.
   for (let i = 0; i < 6; i++) udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 2000'), peer)
   now = 5000
   tick()
@@ -194,10 +199,12 @@ function testSessionReset(badChunk) {
   now = 6000
   tick()
   assert.equal(records[7].droppedFrames, 1)
+  // Gentle recovery (1.0% <= 1.5%): 500 -> 600, then zero-loss recovery (0%): 600 -> 850.
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 100'), peer)
   udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 0'), peer)
   now = 7000
   tick()
-  assert.equal(records[8].limit, 750)
+  assert.equal(records[8].limit, 850)
   // Test NACK cap per IDR frame: min(32, totalPackets). Current IDR has 6 packets, 3 already retransmitted.
   udp.emit('message', Buffer.from('NACK ' + 'a'.repeat(32) + ' 119 0 1,2,2,3,3,4,4,5,5'), peer)
   now = 8000
@@ -227,3 +234,79 @@ function testSessionReset(badChunk) {
 testSessionReset()
 testSessionReset(Buffer.from([1]))
 testSessionReset(Buffer.from('0068323634800000000000000000000000', 'hex'))
+
+// Verify gentle recovery step (1.0% -> +100) and rate-based activeLoad (>= 500 B/ms with empty queue).
+function testAimdRateAndGentleRecovery() {
+  const {EventEmitter} = require('events')
+  const udp = Object.assign(new EventEmitter(), {bind() {}, close() {}})
+  const sockets = []
+  udp.send = () => {}
+  const net = {...require('net'), connect() {
+    const socket = Object.assign(new EventEmitter(), {destroy() {}})
+    sockets.push(socket)
+    return socket
+  }}
+  let tick, now = 0
+  const records = []
+  const mocks = {
+    net, dgram: {createSocket: () => udp},
+    child_process: {execFileSync: (...args) => {
+      const command = args[1]
+      if (command.includes('shell')) return command[1] === '127.0.0.1:16416' ? 'scrcpy_00000001' : ''
+      return command.includes('get-state') ? 'device' : '12103'
+    }},
+    '@subspace/reed-solomon-erasure.wasm': {
+      ReedSolomonErasure: {fromCurrentDirectory: () => ({then: serve => serve({encode() { return 0 }})})}
+    }
+  }
+  const peer = {address: '100.64.0.2', port: 1234}
+  const source = require('fs').readFileSync(require.resolve('./gateway'), 'utf8')
+  const context = {
+    require: name => mocks[name] || require(name), Buffer, performance: {now: () => now},
+    console: {log(line) {
+      if (typeof line === 'string' && line.startsWith('{')) {
+        const event = JSON.parse(line)
+        if (event.event === 'videoStats') records.push(event)
+      }
+    }, warn() {}},
+    process: {env: {}, argv: ['node','gateway.js','0.0.0.0','auto'], on() {}},
+    setTimeout() {}, clearTimeout() {}, setInterval(fn) { tick = fn }, clearInterval() {}
+  }
+  require('vm').runInNewContext(source, context)
+  udp.emit('message', Buffer.from('HELLO 00000001 ' + 'a'.repeat(32)), peer)
+  sockets[0].emit('data', Buffer.from([0]))
+  // Build a large IDR frame (>=100KB on the wire -> >500 B/ms over 200ms) that drains within 36ms.
+  const payload = Buffer.alloc(80000, 0x11)
+  payload.set([0,0,1,101])
+  const header = Buffer.alloc(12)
+  header[0] = 32
+  header.writeUInt32BE(payload.length, 8)
+  sockets[0].emit('data', Buffer.concat([
+    Buffer.from('683236348000000000000800000003a240000000000000000000000400000167', 'hex'),
+    header, payload
+  ]))
+  // Drain entire queue within 38ms (4000 B/ms -> 152KB) so queue is empty and reportMaxQueueAgeMs stays < 40.
+  for (let t = 4; t <= 36; t += 4) {
+    now = t
+    tick()
+  }
+  // Over >=200ms min window: >100_000 / 200 >= 500 B/ms, empty queue, reportMaxQueueAgeMs < 40.
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 950'), peer)
+  now = 1000
+  tick()
+  assert.equal(records[0].queuePackets, 0)
+  assert.ok(records[0].maxQueueAgeMs < 40)
+  assert.ok(records[0].sentBytes >= 100000)
+  assert.equal(records[0].limit, 3200)
+  // Gentle recovery: 1.0% (100 bps <= 1.5%) increments 3200 -> 3300.
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 100'), peer)
+  now = 2000
+  tick()
+  assert.equal(records[1].limit, 3300)
+  // Zero-loss recovery: 0% increments 3300 -> 3550.
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 0'), peer)
+  now = 3000
+  tick()
+  assert.equal(records[2].limit, 3550)
+}
+testAimdRateAndGentleRecovery()
