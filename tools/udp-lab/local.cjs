@@ -11,7 +11,7 @@ const relay = require('./proxy').start({host:'127.0.0.1', port:41691, adbPort:Nu
 const http = require('node:http')
 const page = require('node:fs').readFileSync(path.join(__dirname, 'latency/target.html'))
 const pageServer = http.createServer((req,res) => {
-  if (req.url !== '/target.html') return res.writeHead(404).end()
+  if (new URL(req.url, 'http://127.0.0.1').pathname !== '/target.html') return res.writeHead(404).end()
   res.writeHead(200, {'Content-Type':'text/html; charset=utf-8', 'Cache-Control':'no-store'}).end(page)
 }).listen(18765, '127.0.0.1')
 const exec = cp.execFileSync

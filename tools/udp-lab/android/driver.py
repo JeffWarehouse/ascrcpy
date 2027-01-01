@@ -180,9 +180,16 @@ def capture(args, button):
                              "-v", "raw", "-s", "UdpGateway:I"], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, errors="replace")
 
+    raw_log = (args.out / "logcat.log").open("x", encoding="utf-8")
+
     def reader():
-        for line in proc.stdout:
-            lines.put(line.strip())
+        with raw_log:
+            for line in proc.stdout:
+                text = line.strip()
+                if text:
+                    raw_log.write(text + "\n")
+                    raw_log.flush()
+                lines.put(text)
         lines.put(None)
 
     thread = threading.Thread(target=reader, daemon=True)

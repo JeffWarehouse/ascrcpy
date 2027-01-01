@@ -43,8 +43,19 @@ node local.cjs "${1:-lan}" "$port" > "$out/lab.log" 2>&1 &
 server=$!
 for i in {1..50}; do grep -q LAB_READY "$out/lab.log" && break; sleep .2; done
 grep -q LAB_READY "$out/lab.log" && kill -0 "$server" || exit 1
-adb -s emulator-5556 shell am start -a android.intent.action.VIEW -d http://10.0.2.2:18765/target.html
-python3 -B android/driver.py --serial emulator-5554 --port 15555 --quality "${2:-data_saver}" --seconds 24 --out "$out/client" &
+mode="${LAB_MODE:-static}"
+seconds="${LAB_SECONDS:-24}"
+clicks="${LAB_CLICKS:-10}"
+apk="${LAB_APK:-}"
+case "$mode" in
+  static) target_url="http://10.0.2.2:18765/target.html" ;;
+  animated) target_url="http://10.0.2.2:18765/target.html?mode=animated" ;;
+  *) echo "Invalid LAB_MODE: $mode (expected static or animated)" >&2; exit 1 ;;
+esac
+adb -s emulator-5556 shell am start -a android.intent.action.VIEW -d "$target_url"
+driver_args=(--serial emulator-5554 --port 15555 --quality "${2:-data_saver}" --seconds "$seconds" --out "$out/client")
+if [[ -n "$apk" ]]; then driver_args+=(--apk "$apk"); fi
+python3 -B android/driver.py "${driver_args[@]}" &
 driver=$!
 for i in {1..150}; do
   [[ -e "$out/client/ready.json" ]] && break
@@ -53,6 +64,8 @@ for i in {1..150}; do
 done
 test -e "$out/client/ready.json"
 sleep 1
-python3 -B latency/measure.py --serial emulator-5554 --avd AScrcpyLab --count 10 | tee "$out/clicks.jsonl"
+if [[ "$clicks" -gt 0 ]]; then
+  python3 -B latency/measure.py --serial emulator-5554 --avd AScrcpyLab --count "$clicks" | tee "$out/clicks.jsonl"
+fi
 wait "$driver"
 driver=
