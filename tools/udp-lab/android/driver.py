@@ -15,14 +15,15 @@ from pathlib import Path
 PACKAGE = "ernest.ascrcpy"
 AVD = "AScrcpyLab"
 QUALITIES = {"clear": ("Clear", "清晰"), "smooth": ("Smooth", "流畅"),
-             "data_saver": ("Data saver", "省流"), "original": ("Original", "原画")}
+             "data_saver": ("Data saver", "省流"), "original": ("Original", "原画"),
+             "text_clear": ("Text clear", "文字清晰")}
 UDP = ("UDP video gateway (experimental)", "UDP 视频网关（实验）")
 CONNECT = ("Connect", "连接")
 FIELDS = set("""
 tsMs sessionNo elapsedMs live submittedBuffers submittedBuffersPerSec maxSubmitGapMs
 lossBps resets resetsTotal receivedPackets assembledFrames invalidPackets maxReceiveBlockMs
 maxNextLoopGapMs lastPacketAgeMs lastFrameAgeMs recoveryAgeMs reassemblerSynced
-reassemblyTimeouts syncLosses fecRecoveredBlocks
+reassemblyTimeouts syncLosses fecRecoveredBlocks nacksSent
 """.split())
 
 
