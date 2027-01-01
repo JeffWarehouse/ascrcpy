@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import ernest.ascrcpy.scrcpy.ScrcpyConfig
 
 enum class StreamQuality(val preferenceValue: String, internal val config: ScrcpyConfig) {
+  AUTO("auto", ScrcpyConfig(maxSize = 1920, videoBitRate = 8_000_000, maxFps = 60, adaptiveBitrate = true)),
   SMOOTH("smooth", ScrcpyConfig(maxSize = 1280, videoBitRate = 4_000_000, maxFps = 60)),
   CLEAR("clear", ScrcpyConfig()),
   DATA_SAVER("data_saver", ScrcpyConfig(maxSize = 960, videoBitRate = 2_000_000, maxFps = 30)),

@@ -33,6 +33,7 @@ class StreamSettingsTest {
   @Test
   fun everyQualityMapsToItsVideoSettingsWithEitherAudioValue() {
     val videoConfigs = mapOf(
+      StreamQuality.AUTO to ScrcpyConfig(maxSize = 1920, videoBitRate = 8_000_000, maxFps = 60, adaptiveBitrate = true),
       StreamQuality.SMOOTH to ScrcpyConfig(maxSize = 1280, videoBitRate = 4_000_000, maxFps = 60),
       StreamQuality.CLEAR to ScrcpyConfig(maxSize = 1920, videoBitRate = 8_000_000, maxFps = 60),
       StreamQuality.DATA_SAVER to ScrcpyConfig(maxSize = 960, videoBitRate = 2_000_000, maxFps = 30),
@@ -85,6 +86,16 @@ class StreamSettingsTest {
 
     assertEquals("text_clear", preferences.getString("stream_quality_v1", null))
     assertEquals(textClear, StreamSettingsStore(preferences).load())
+  }
+
+  @Test
+  fun autoQualityRoundTripsWithItsStablePreferenceValue() {
+    val preferences = TestPreferences()
+    val auto = StreamSettings(StreamQuality.AUTO, audioEnabled = true)
+    StreamSettingsStore(preferences).save(auto)
+
+    assertEquals("auto", preferences.getString("stream_quality_v1", null))
+    assertEquals(auto, StreamSettingsStore(preferences).load())
   }
 
   @Test
