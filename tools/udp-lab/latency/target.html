@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>AScrcpy · tap echo</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #0b1421; color: white; font: 600 5vmin system-ui;
+         text-align: center; position: fixed; inset: 0; display: grid; place-content: center; gap: 5vmin }
+  #pad { display: flex; width: 63vmin; height: 18vmin; padding: 0; border: 0;
+         background: #ee3040; touch-action: none; cursor: pointer }
+  #pad[data-state="green"] { background: #26d055 }
+  i { display: block; height: 18vmin; width: 14.285714%; background: #20d9ed }
+  i:nth-child(2), i:nth-child(3) { background: #e331e3 }
+  i:nth-child(3) { margin-left: auto }
+  small { font: 500 3vmin system-ui; color: #b6c6da }
+</style>
+<header>AScrcpy · TAP ECHO</header>
+<button id="pad" data-state="red" aria-label="Switch colour"><i></i><i></i><i></i><i></i></button>
+<output id="count">0000</output>
+<small>One pointer down per colour change</small>
+<script>
+  const pad = document.getElementById('pad')
+  let taps = 0
+  pad.addEventListener('pointerdown', event => {
+    event.preventDefault()
+    pad.dataset.state = ++taps % 2 ? 'green' : 'red'
+    document.getElementById('count').textContent = String(taps).padStart(4, '0')
+  })
+</script>
+</html>

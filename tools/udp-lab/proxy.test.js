@@ -1,0 +1,28 @@
+'use strict'
+const {test} = require('node:test')
+const assert = require('node:assert/strict')
+const {once} = require('node:events')
+const dgram = require('node:dgram')
+const {start} = require('./proxy')
+
+test('loopback handshake and ASV1 forwarding preserve bytes', {timeout: 3000}, async t => {
+  const server = dgram.createSocket('udp4')
+  const app = dgram.createSocket('udp4')
+  t.after(() => { server.close(); app.close() })
+  server.bind(0, '127.0.0.1')
+  await once(server, 'listening')
+  const relay = start({host: '127.0.0.1', port: server.address().port, listen: 0})
+  t.after(() => relay.close())
+  await once(relay.client, 'listening')
+  const packet = Buffer.alloc(1152, 7)
+  packet.write('ASV1')
+  server.on('message', (probe, peer) => {
+    server.send(probe, peer.port, peer.address)
+    server.send(packet, peer.port, peer.address)
+  })
+  app.send('PROBE test', relay.client.address().port, '127.0.0.1')
+  assert.equal((await once(app, 'message'))[0].toString(), 'PROBE test')
+  assert.deepEqual((await once(app, 'message'))[0], packet)
+  assert.equal(relay.down.stats.offered, 1)
+  assert.equal(relay.stats.forwarded, 1)
+})
