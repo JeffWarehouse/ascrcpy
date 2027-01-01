@@ -272,7 +272,7 @@ Idle → InstallingServer → StartingServer → ConnectingStreams → Streaming
 - Activity/Compose 提供和销毁 `Surface`；
 - `MirroringSessionController` 拥有 `AdbClient`、`ScrcpyClient`、`TailcatForwarder` 及会话状态，不在 `MainViewModel.onCleared()` 中销毁；
 - `MirroringService` 以 `connectedDevice` 前台服务类型运行保活通知（含「断开」操作按钮），避免切后台被系统回收；
-- `ScrcpyState.Streaming.stats` 按会话提供 StateFlow。每秒按实际间隔统计提交渲染的输出缓冲数，UDP 复用 REPORT 丢包估算并累计成功写出的 RESET；
+- `ScrcpyState.Streaming.stats` 按会话提供 StateFlow。每秒按实际间隔统计提交渲染的输出缓冲数，UDP 复用 REPORT 丢包估算并累计成功写出的 RESET；逐秒 JSON 另记录校验失败包数、`receive()` 与下一轮读取循环的最大间隔、最近有效包/完整帧/恢复窗口年龄及重组同步状态，用于区分无网络包、socket 阻塞和读取协程停摆；
 - UDP 在非配置变更的 onStop 通过 `ScrcpyClient.setVideoVisible(false)` 暂停组帧和解码，继续收包与 REPORT。onStart 且 Surface 有效后，视频线程释放旧解码器、限时清空 socket、清理重组窗口并立即请求带配置的 IDR。仅 onPause 不触发；
 - TCP 和未切后台的普通 Surface 切换保持原行为。`Surface` 销毁时仅解绑输出（解码器继续消费帧但不渲染），`Surface` 重建后通过 `MediaCodec.setOutputSurface()` 无缝重绑，不重连 ADB、不重启 `scrcpy-server`；
 - `ScrcpyClient` 拥有 server、video、audio 和 control 通道与读取任务；
@@ -338,6 +338,6 @@ Compose 切换普通/全屏布局时可能短时间创建多个 `SurfaceView`；
 `ScrcpyConfig.udpGatewayHost` 默认为 null，保留 TCP 原路径。应用内开关默认开启并持久化，网络连接取目标主机，端口默认 41690。USB 或空地址不启用。系统需能直接向网关发送 UDP，内嵌 Tailcat 只负责 TCP。仅在受控 tailnet 使用，部署见 [gateway](../gateway/README.md)。
 
 1. 手机启动原版 server，按 audioEnabled 决定是否启用 AAC 输出音频，开启 dummy byte。UdpGatewayProbe 发送 PROBE、HELLO（scid 和随机会话标识）。网关本机 adb connect 后建立 localabstract 转发，读取 dummy 才回 READY。手机收到 READY 后，若启用音频，先打开 ADB 音频通道并沿用 AudioStreamDecoder。随后打开控制通道，沿用 ControlMessageWriter。关闭音频时直接打开控制通道。
-2. 网关解析 h264 会话、配置和编码包，向首个已绑定端点发送 ASV1 分片。UdpVideoSource 核对来源、会话和长度，UdpReassembler 按帧号及块号去重、纠错、重排。每秒上报估算的原始丢包率。报文格式与限制见网关说明。
+2. 网关解析 h264 会话、配置和编码包，向首个已绑定端点发送 ASV1 分片。UdpVideoSource 核对来源、会话和长度，UdpReassembler 按帧号及块号去重、纠错、重排。每秒上报估算的原始丢包率。网关 `videoStats` 的 `datagrams/sentBytes` 是调用发送接口的计数，`sendErrors/lastSendErrorCode` 记录同步抛出或发送回调返回的本地错误；这些指标均不能证明数据报已经离开网卡或到达手机。报文格式与限制见网关说明。
 3. TcpVideoSource 和 UdpVideoSource 实现 VideoSource。VideoStreamDecoder 复用 Surface 和 MediaCodec。UDP 首次在配置及 IDR 入队、执行 drain 后进入 Streaming。已同步后收到新尺寸 IDR 的首片就更新 Streaming.videoSize，统计条与触控共用该尺寸。该状态不证明屏幕已实际呈现。普通帧缺失、解码器丢参考或首帧超时后，丢弃依赖帧，按 900、1800、3600 ms 退避重试 RESET_VIDEO，恢复同步后重置退避，完整 IDR 可跳过旧缺口。
-4. 停止时关闭 UDP、控制与 shell。前台连续 2 秒无有效包时主动请求 RESET_VIDEO，尝试恢复后仍连续 6 秒无有效包、前台 15 秒无完整帧或后台 120 秒无有效包时失败，网关通过视频 EOF 或超时释放专属 forward 并退出。被控端重启后需重新启动网关并重新投屏。
+4. 停止时关闭 UDP、控制与 shell。队列空闲且距上次发包超过 500 ms 时，网关发送 ASCII `ALIVE <key>` 保活包（不计入 `sentBytes`、`datagrams`、`seq` 或客户端 `receivedPackets`/`invalidPackets`）；客户端收到匹配 key 的 `ALIVE` 仅刷新收包活性而不触发 2 秒静默恢复，静态已同步画面不再误触发 15 秒超时。前台连续 2 秒无有效包（含保活）时主动请求 RESET_VIDEO，尝试恢复后仍连续 6 秒无有效包、前台未同步状态持续 15 秒未恢复出完整帧或后台 120 秒无有效包时失败，网关通过视频 EOF 或超时释放专属 forward 并退出。被控端重启后需重新启动网关并重新投屏。

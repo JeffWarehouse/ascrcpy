@@ -109,6 +109,57 @@ class UdpReassemblerTest {
         assertEquals(VideoStats(0, 125, 2), udp.stats.value)
     }
 
+    @Test fun udpTelemetryCountsInvalidPacketsAndReceiveLoopStalls() {
+        val meter = VideoMeter(true, 0)
+        val buffer = UdpReassembler(token, 0, meter)
+
+        buffer.accept(ByteArray(10), 10, 0)
+        meter.recordReceiveBlock(23)
+        meter.recordLoopGap(45)
+        meter.updateLink(UdpLinkSnapshot(900, 800, 700, false))
+
+        val json = meter.sample(1000)!!
+        assertTrue(json.contains(""""invalidPackets":1"""))
+        assertTrue(json.contains(""""maxReceiveBlockMs":23"""))
+        assertTrue(json.contains(""""maxNextLoopGapMs":45"""))
+        assertTrue(json.contains(""""lastPacketAgeMs":100"""))
+        assertTrue(json.contains(""""lastFrameAgeMs":200"""))
+        assertTrue(json.contains(""""recoveryAgeMs":300"""))
+        assertTrue(json.contains(""""reassemblerSynced":false"""))
+    }
+
+    @Test fun udpTelemetryCountsRecoveryAndOngoingGapsWithoutChangingFrames() {
+        val meter = VideoMeter(true, 0)
+        val buffer = UdpReassembler(token, 0, meter)
+        fun receive(parts: List<ByteArray>, at: Long) {
+            parts.forEach { buffer.accept(it, it.size, at) }
+        }
+        receive(packets(0, true).drop(1), 10)
+        assertArrayEquals(data, buffer.poll(11)!!.data)
+        receive(packets(2), 20)
+        assertNull(buffer.poll(271))
+        buffer.loseSync(272) // already unsynced
+        meter.rendered(3, 100)
+        meter.rendered(0, 900)
+        meter.lossBps = 125
+        meter.resets = 1
+        val first = meter.sample(1000)!!
+        println(first)
+        assertTrue(first.contains(""""submittedBuffers":3,"submittedBuffersPerSec":3,"maxSubmitGapMs":900"""))
+        assertTrue(first.contains(""""lossBps":125,"resets":1,"resetsTotal":1"""))
+        assertTrue(first.contains(""""reassemblyTimeouts":1,"syncLosses":1,"fecRecoveredBlocks":1"""))
+        meter.rendered(1, 1500)
+        val next = meter.sample(2000)!!
+        assertTrue(next.contains(""""maxSubmitGapMs":1400"""))
+        assertTrue(next.contains(""""resets":0,"resetsTotal":1"""))
+        assertTrue(next.contains(""""reassemblyTimeouts":0,"syncLosses":0,"fecRecoveredBlocks":0"""))
+        meter.setLive(false)
+        meter.setLive(true)
+        meter.rendered(1, 2900)
+        assertTrue(meter.sample(3000)!!.contains(""""maxSubmitGapMs":100"""))
+        assertNull(VideoMeter(false, 0).sample(1000))
+    }
+
     private fun feed(list: List<ByteArray>, now: Long = 1) {
         list.forEach { receiver.accept(it, it.size, now) }
     }

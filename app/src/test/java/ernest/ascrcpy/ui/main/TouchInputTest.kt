@@ -61,4 +61,37 @@ class TouchInputTest {
       listOf(MotionEvent.ACTION_UP to 11)
     assertEquals(expected, delivered)
   }
+
+  @Test
+  fun serialTouchDispatcherLogsDropSlowWriteAndPeriodicStats() = runBlocking {
+    var now = 100L
+    val logs = mutableListOf<String>()
+    val dispatcher = SerialTouchDispatcher(
+      scope = this,
+      capacity = 1,
+      clockMs = { now },
+      logIntervalMs = 5_000L,
+      slowWriteThresholdMs = 50L,
+      logger = logs::add,
+    ) { _, _, x, _, _ ->
+      if (x == 1) now += 60L
+    }
+
+    dispatcher.enqueue(MotionEvent.ACTION_DOWN, 0L, 1, 1, 1f)
+    // Flood MOVE events while capacity=1 so at least one non-release event is dropped.
+    repeat(10) { i -> dispatcher.enqueue(MotionEvent.ACTION_MOVE, 0L, 10 + i, 10, 1f) }
+    while (logs.none { it.contains("reason=slow") }) {
+      delay(5)
+    }
+    now += 5_100L
+    dispatcher.enqueue(MotionEvent.ACTION_UP, 0L, 2, 2, 0f)
+    while (logs.none { it.contains("reason=interval") }) {
+      delay(5)
+    }
+    dispatcher.close()
+
+    assertEquals(true, logs.any { it.contains("reason=drop") && it.contains("dropped=") })
+    assertEquals(true, logs.any { it.contains("reason=slow") && it.contains("maxWriteMs=60") })
+    assertEquals(true, logs.any { it.contains("reason=interval") && it.contains("maxQueueDepth=") })
+  }
 }

@@ -32,11 +32,12 @@ private class Frame(val meta: Meta, val since: Long) {
 }
 
 /** Single reader. Signed subtraction compares frame numbers within a half-range across wrap. */
-internal class UdpReassembler(private val token: ByteArray, start: Long) {
+internal class UdpReassembler(private val token: ByteArray, start: Long, private val meter: VideoMeter? = null) {
     private val frames = mutableMapOf<Int, Frame>()
     private val codecs = mutableMapOf<Pair<Int, Int>, ReedSolomon>()
     private var expected: Int? = null
     private var synced = false
+    internal val isSynced: Boolean get() = synced
     private var nextReset = start + BASE_RESET_COOLDOWN_MS
     private var lastReset = start - BASE_RESET_COOLDOWN_MS
     private var resetCooldown = BASE_RESET_COOLDOWN_MS
@@ -47,9 +48,15 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
     fun pollSizeChange(): VideoSize? = pendingSize?.also { pendingSize = null }
 
     fun accept(packet: ByteArray, length: Int, now: Long, assemble: Boolean = true): Int? {
-        if (length !in HEADER + 1..HEADER + SHARD || length > packet.size) return null
+        if (length !in HEADER + 1..HEADER + SHARD || length > packet.size) {
+            meter?.recordInvalidPacket()
+            return null
+        }
         val b = ByteBuffer.wrap(packet, 0, length)
-        if (b.int != 0x41535631 || token.size != 16 || token.any { it != b.get() }) return null
+        if (b.int != 0x41535631 || token.size != 16 || token.any { it != b.get() }) {
+            meter?.recordInvalidPacket()
+            return null
+        }
         val seq = b.int
         val number = b.int
         val pts = b.long
@@ -61,7 +68,10 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         val flags = b.get().toInt()
         if (total !in 1..MAX_FRAME || config !in 0..minOf(total - 1, 65536) ||
             flags != (if (config > 0) 1 else 0) || pts !in 0 until (1L shl 61) ||
-            size.width !in 1..8192 || size.height !in 1..8192 || b.remaining() != minOf(total, SHARD)) return null
+            size.width !in 1..8192 || size.height !in 1..8192 || b.remaining() != minOf(total, SHARD)) {
+            meter?.recordInvalidPacket()
+            return null
+        }
         if (!assemble) return seq
         val meta = Meta(size, pts, total, config)
         val k = minOf(10, meta.count - base)
@@ -91,6 +101,7 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         if ((0 until k).any { !block.present[it] }) {
             val rs = codecs.getOrPut(k to meta.parity) { ReedSolomon.create(k, meta.parity) }
             rs.decodeMissing(block.shards, block.present, 0, block.bytes)
+            meter?.fecBlocks?.incrementAndGet()
         }
         for (i in 0 until k) {
             val offset = (base + i) * SHARD
@@ -109,10 +120,15 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
         val frame = frames[number]
         if (frame == null || frame.remaining > 0) {
             if (!synced) {
+                val before = frames.size
                 frames.entries.removeAll { (_, f) -> now >= f.expires }
+                meter?.timeouts?.addAndGet(before - frames.size)
             } else {
                 val deadline = frame?.expires ?: frames.values.minOfOrNull { it.since + BASE_FRAME_TIMEOUT_MS }
-                if (deadline != null && now >= deadline) loseSync(now)
+                if (deadline != null && now >= deadline) {
+                    meter?.timeouts?.incrementAndGet()
+                    loseSync(now)
+                }
             }
             return null
         }
@@ -134,6 +150,7 @@ internal class UdpReassembler(private val token: ByteArray, start: Long) {
     }
 
     fun loseSync(now: Long) {
+        if (synced) meter?.syncLosses?.incrementAndGet()
         frames.clear()
         if (synced) nextReset = maxOf(lastReset + BASE_RESET_COOLDOWN_MS, now)
         synced = false
