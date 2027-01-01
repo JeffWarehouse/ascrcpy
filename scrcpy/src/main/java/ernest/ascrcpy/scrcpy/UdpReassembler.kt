@@ -37,6 +37,7 @@ internal class UdpReassembler(private val token: ByteArray, start: Long, private
     private val codecs = mutableMapOf<Pair<Int, Int>, ReedSolomon>()
     private var expected: Int? = null
     private var synced = false
+    internal val isSynced: Boolean get() = synced
     private var nextReset = start + BASE_RESET_COOLDOWN_MS
     private var lastReset = start - BASE_RESET_COOLDOWN_MS
     private var resetCooldown = BASE_RESET_COOLDOWN_MS
@@ -47,9 +48,15 @@ internal class UdpReassembler(private val token: ByteArray, start: Long, private
     fun pollSizeChange(): VideoSize? = pendingSize?.also { pendingSize = null }
 
     fun accept(packet: ByteArray, length: Int, now: Long, assemble: Boolean = true): Int? {
-        if (length !in HEADER + 1..HEADER + SHARD || length > packet.size) return null
+        if (length !in HEADER + 1..HEADER + SHARD || length > packet.size) {
+            meter?.recordInvalidPacket()
+            return null
+        }
         val b = ByteBuffer.wrap(packet, 0, length)
-        if (b.int != 0x41535631 || token.size != 16 || token.any { it != b.get() }) return null
+        if (b.int != 0x41535631 || token.size != 16 || token.any { it != b.get() }) {
+            meter?.recordInvalidPacket()
+            return null
+        }
         val seq = b.int
         val number = b.int
         val pts = b.long
@@ -61,7 +68,10 @@ internal class UdpReassembler(private val token: ByteArray, start: Long, private
         val flags = b.get().toInt()
         if (total !in 1..MAX_FRAME || config !in 0..minOf(total - 1, 65536) ||
             flags != (if (config > 0) 1 else 0) || pts !in 0 until (1L shl 61) ||
-            size.width !in 1..8192 || size.height !in 1..8192 || b.remaining() != minOf(total, SHARD)) return null
+            size.width !in 1..8192 || size.height !in 1..8192 || b.remaining() != minOf(total, SHARD)) {
+            meter?.recordInvalidPacket()
+            return null
+        }
         if (!assemble) return seq
         val meta = Meta(size, pts, total, config)
         val k = minOf(10, meta.count - base)

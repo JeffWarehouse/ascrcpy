@@ -45,11 +45,12 @@ function testSessionReset(badChunk) {
   const {EventEmitter} = require('events')
   const udp = Object.assign(new EventEmitter(), {bind(port, ip) { assert.equal(port, 41690); assert.equal(ip, badChunk ? '100.64.0.1' : '0.0.0.0') },
     close() { assert(closing, 'reset closed the UDP listener') }})
-  const sent = [], sockets = [], retries = []
-  udp.send = (msg, port, ip) => {
+  const sent = [], sockets = [], retries = [], sendCallbacks = []
+  udp.send = (msg, port, ip, callback) => {
     assert.equal(ip, peer.address)
     assert.equal(port, peer.port)
     sent.push(msg)
+    if (callback) sendCallbacks.push(callback)
   }
   const net = {...require('net'), connect() {
     const socket = Object.assign(new EventEmitter(), {destroy() {}})
@@ -78,7 +79,8 @@ function testSessionReset(badChunk) {
     console: {log(line) {
       if (typeof line === 'string' && line.startsWith('{')) {
         assert(!line.includes('a'.repeat(32)))
-        records.push(JSON.parse(line))
+        const event = JSON.parse(line)
+        if (event.event === 'videoStats') records.push(event)
       }
     }, warn() {}},
     process: {env: {}, argv: ['node','gateway.js', ...(badChunk ? ['100.64.0.1',peer.address] : ['0.0.0.0','auto'])], on(event, fn) { if (event === 'SIGINT') finish = fn }},
@@ -140,6 +142,7 @@ function testSessionReset(badChunk) {
   assert.equal(first.droppedFrames, 1)
   assert.equal(first.rsMs, 29.5)
   assert.equal(sent.filter(Buffer.isBuffer).length, 285)
+  sendCallbacks.pop()(Object.assign(new Error('send failed'), {code: 'EIO'}))
   sockets[1].emit('data', idr)
   now = 2000
   tick()
@@ -147,6 +150,8 @@ function testSessionReset(badChunk) {
   assert.equal(records[3].sentBytes, 285 * 56)
   assert.equal(records[3].lossBps, null)
   assert.equal(records[3].droppedFrames, 0)
+  assert.equal(records[3].sendErrors, 1)
+  assert.equal(records[3].lastSendErrorCode, 'EIO')
   stop()
   const summary = records[4]
   assert.equal(summary.kind, 'summary')
@@ -156,6 +161,8 @@ function testSessionReset(badChunk) {
   assert.equal(summary.lossBps, 950)
   assert.equal(summary.idrDiscardPackets, 187)
   assert.equal(summary.droppedFrames, 1)
+  assert.equal(summary.sendErrors, 1)
+  assert.equal(summary.lastSendErrorCode, 'EIO')
   hello()
   closing = true
   finish('test')

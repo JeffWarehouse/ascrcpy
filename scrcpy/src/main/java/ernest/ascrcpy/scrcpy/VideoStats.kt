@@ -1,11 +1,19 @@
 package ernest.ascrcpy.scrcpy
 
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Output buffers submitted for rendering per second. Loss is the UDP REPORT value in basis points. */
 data class VideoStats(val fps: Int, val lossBps: Int?, val resets: Int?)
+
+internal data class UdpLinkSnapshot(
+    val lastPacketAtMs: Long,
+    val lastFrameAtMs: Long,
+    val recoveryStartedAtMs: Long?,
+    val synced: Boolean,
+)
 
 internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs()) {
     private val sessionNo = if (udp) nextSession.incrementAndGet() else null
@@ -14,6 +22,10 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
     val fecBlocks = AtomicInteger()
     val assembledFrames = AtomicInteger()
     val receivedPackets = AtomicInteger()
+    private val invalidPackets = AtomicInteger()
+    private val maxReceiveBlockMs = AtomicLong()
+    private val maxLoopGapMs = AtomicLong()
+    @Volatile private var link: UdpLinkSnapshot? = null
     private var previousResets = 0
     private var lastSubmit: Long? = null
     private var maxGap = 0L
@@ -38,6 +50,22 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
         lastSubmit = now
     }
 
+    fun recordInvalidPacket() {
+        invalidPackets.incrementAndGet()
+    }
+
+    fun recordReceiveBlock(blockedMs: Long) {
+        maxReceiveBlockMs.accumulateAndGet(blockedMs) { current, candidate -> maxOf(current, candidate) }
+    }
+
+    fun recordLoopGap(gapMs: Long) {
+        maxLoopGapMs.accumulateAndGet(gapMs) { current, candidate -> maxOf(current, candidate) }
+    }
+
+    fun updateLink(snapshot: UdpLinkSnapshot) {
+        link = snapshot
+    }
+
     @Synchronized fun sample(now: Long): String? {
         val elapsed = now - start
         if (elapsed <= 0) return null
@@ -52,9 +80,19 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
         previousResets = resetCount
         val gap = lastSubmit?.let { maxOf(maxGap, now - it) } ?: maxGap
         maxGap = 0
+        val receiveBlockMs = maxReceiveBlockMs.getAndSet(0)
+        val loopGapMs = maxLoopGapMs.getAndSet(0)
+        val invalid = invalidPackets.getAndSet(0)
+        val snapshot = link
+        val packetAgeMs = snapshot?.let { now - it.lastPacketAtMs }
+        val frameAgeMs = snapshot?.let { now - it.lastFrameAtMs }
+        val recoveryAgeMs = snapshot?.recoveryStartedAtMs?.let { now - it }
         return """{"event":"videoStats","side":"phone","kind":"second","tsMs":${System.currentTimeMillis()},"sessionNo":$sessionNo,"elapsedMs":$elapsed,"live":$live,""" +
             """"submittedBuffers":$submitted,"submittedBuffersPerSec":$fps,"maxSubmitGapMs":$gap,"lossBps":${stats.lossBps},"resets":$delta,"resetsTotal":$resetCount,""" +
-            """"receivedPackets":${receivedPackets.getAndSet(0)},"assembledFrames":${assembledFrames.getAndSet(0)},""" +
+            """"receivedPackets":${receivedPackets.getAndSet(0)},"assembledFrames":${assembledFrames.getAndSet(0)},"invalidPackets":$invalid,""" +
+            """"maxReceiveBlockMs":$receiveBlockMs,"maxNextLoopGapMs":$loopGapMs,""" +
+            """"lastPacketAgeMs":$packetAgeMs,"lastFrameAgeMs":$frameAgeMs,""" +
+            """"recoveryAgeMs":$recoveryAgeMs,"reassemblerSynced":${snapshot?.synced},""" +
             """"reassemblyTimeouts":${timeouts.getAndSet(0)},"syncLosses":${syncLosses.getAndSet(0)},"fecRecoveredBlocks":${fecBlocks.getAndSet(0)}}"""
     }
 

@@ -109,6 +109,25 @@ class UdpReassemblerTest {
         assertEquals(VideoStats(0, 125, 2), udp.stats.value)
     }
 
+    @Test fun udpTelemetryCountsInvalidPacketsAndReceiveLoopStalls() {
+        val meter = VideoMeter(true, 0)
+        val buffer = UdpReassembler(token, 0, meter)
+
+        buffer.accept(ByteArray(10), 10, 0)
+        meter.recordReceiveBlock(23)
+        meter.recordLoopGap(45)
+        meter.updateLink(UdpLinkSnapshot(900, 800, 700, false))
+
+        val json = meter.sample(1000)!!
+        assertTrue(json.contains(""""invalidPackets":1"""))
+        assertTrue(json.contains(""""maxReceiveBlockMs":23"""))
+        assertTrue(json.contains(""""maxNextLoopGapMs":45"""))
+        assertTrue(json.contains(""""lastPacketAgeMs":100"""))
+        assertTrue(json.contains(""""lastFrameAgeMs":200"""))
+        assertTrue(json.contains(""""recoveryAgeMs":300"""))
+        assertTrue(json.contains(""""reassemblerSynced":false"""))
+    }
+
     @Test fun udpTelemetryCountsRecoveryAndOngoingGapsWithoutChangingFrames() {
         val meter = VideoMeter(true, 0)
         val buffer = UdpReassembler(token, 0, meter)

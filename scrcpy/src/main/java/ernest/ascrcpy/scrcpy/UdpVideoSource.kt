@@ -26,6 +26,7 @@ internal class UdpVideoSource(
 ) : VideoSource {
     private val packet = DatagramPacket(ByteArray(1201), 1201)
     private var lastPacket = clockMs()
+    private var lastLoopAt = lastPacket
     private val buffer = UdpReassembler(session.token, lastPacket, meter)
     private var lastFrame = lastPacket
     private var reportTime = lastPacket
@@ -100,6 +101,9 @@ internal class UdpVideoSource(
     override suspend fun next(): VideoEvent {
         while (true) {
             currentCoroutineContext().ensureActive()
+            val loopStarted = clockMs()
+            meter.recordLoopGap(loopStarted - lastLoopAt)
+            lastLoopAt = loopStarted
             if (mode.compareAndSet(Mode.DISCARD, Mode.DRAIN)) return VideoEvent.DiscardDecoder
             if (mode.get() == Mode.DRAIN) {
                 discardBacklog()
@@ -128,6 +132,14 @@ internal class UdpVideoSource(
             check(!live || recovery == null || now - recovery < 6000) { "UDP video timeout" }
             check(live || now - lastPacket < 120000) { "UDP background timeout" }
             check(!live || now - lastFrame < 15000) { "UDP keyframe recovery timeout" }
+            meter.updateLink(
+                UdpLinkSnapshot(
+                    lastPacketAtMs = lastPacket,
+                    lastFrameAtMs = lastFrame,
+                    recoveryStartedAtMs = recoveryStarted,
+                    synced = buffer.isSynced,
+                ),
+            )
             if (now - reportTime >= 1000) {
                 val loss = if (span == 0) 0 else 10000 * (span - received.size).coerceAtLeast(0) / span
                 meter.lossBps = loss
@@ -150,12 +162,15 @@ internal class UdpVideoSource(
                 meter.resets = (meter.resets ?: 0) + 1
             }
             packet.length = packet.data.size
+            val receiveStarted = clockMs()
             try {
                 session.socket.receive(packet)
             } catch (_: SocketTimeoutException) {
+                meter.recordReceiveBlock(clockMs() - receiveStarted)
                 continue
             }
             val arrival = clockMs()
+            meter.recordReceiveBlock(arrival - receiveStarted)
             buffer.accept(packet.data, packet.length, arrival, assemble = live)?.let {
                 if (recoveryStarted != null) trace("UDP packets resumed after ${arrival - lastPacket}ms")
                 recoveryStarted = null

@@ -40,6 +40,7 @@ function serve(rs) {
   let queue = [], budget = 0, previous = performance.now()
   // Only ASV1 sends are counted. Keep timestamps off the wire (Buffer properties).
   let sessionNo = 0, started, sampled, window, totals
+  let sendErrorTotal = 0, reportedSendErrors = 0, lastSendErrorCode = null
   function counters() {
     return {droppedFrames: 0, idrDiscardPackets: 0, sentBytes: 0, datagrams: 0,
       rsMs: 0, maxQueueAgeMs: 0, lossBps: null, reports: 0}
@@ -58,11 +59,32 @@ function serve(rs) {
     totals.maxQueueAgeMs = Math.max(totals.maxQueueAgeMs, window.maxQueueAgeMs)
     if (window.reports) totals.lossBps = window.lossBps
     const stats = summary ? totals : window
+    const sendErrors = summary ? sendErrorTotal : sendErrorTotal - reportedSendErrors
+    if (!summary) reportedSendErrors = sendErrorTotal
     console.log(JSON.stringify({event: 'videoStats', side: 'gateway', kind: summary ? 'summary' : 'second',
       tsMs: Date.now(), sessionNo, elapsedMs: Math.round(now - (summary ? started : sampled)),
-      limit, queuePackets: queue.length, oldestMs: queueAge(now), ...stats, rsMs: +stats.rsMs.toFixed(3)}))
+      limit, queuePackets: queue.length, oldestMs: queueAge(now), sendErrors,
+      lastSendErrorCode, ...stats, rsMs: +stats.rsMs.toFixed(3)}))
     sampled = now
     window = counters()
+  }
+  function recordSendError(error) {
+    sendErrorTotal++
+    const code = error?.code || error?.errno ||
+      (error?.message ? String(error.message).slice(0, 48) : 'UNKNOWN')
+    lastSendErrorCode = code
+    console.log(JSON.stringify({event: 'udpSendError', side: 'gateway', tsMs: Date.now(), code}))
+  }
+  function sendDatagram(message, port, address) {
+    try {
+      udp.send(message, port, address, error => {
+        if (error) recordSendError(error)
+      })
+      return true
+    } catch (error) {
+      recordSendError(error)
+      return false
+    }
   }
   const timedRs = {
     encode(shards, k, parity) {
@@ -90,6 +112,9 @@ function serve(rs) {
     ready = false
     queue = []
     frames = keys = dropped = 0
+    sendErrorTotal = 0
+    reportedSendErrors = 0
+    lastSendErrorCode = null
     last = Date.now()
     console.log('session reset:', reason)
   }
@@ -119,9 +144,9 @@ function serve(rs) {
       budget -= packet.length
       packet.writeUInt32BE(seq, 20)
       seq = (seq + 1) >>> 0
-      udp.send(packet, session.port, peerAddr)
       window.sentBytes += packet.length
       window.datagrams++
+      sendDatagram(packet, session.port, peerAddr)
     }
   }, 2)
   const createParser = owner => reader(frame => {
@@ -145,7 +170,7 @@ function serve(rs) {
   })
   function sendReady() {
     if (closed || !session) return
-    udp.send('READY ' + session.key, session.port, peerAddr)
+    sendDatagram('READY ' + session.key, session.port, peerAddr)
   }
   function connectVideo(owner) {
     if (closed || !session || session !== owner) return
@@ -195,7 +220,7 @@ function serve(rs) {
       console.log('peer', peerAddr ? 'relocked' : 'locked', from.address)
       peerAddr = from.address
     }
-    if (!session && probe) return udp.send(msg, from.port, peerAddr)
+    if (!session && probe) return sendDatagram(msg, from.port, peerAddr)
     if (!session) {
       if (!hello) return
       session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port, startedAt: Date.now()}
@@ -203,6 +228,9 @@ function serve(rs) {
       started = sampled = performance.now()
       totals = counters()
       window = counters()
+      sendErrorTotal = 0
+      reportedSendErrors = 0
+      lastSendErrorCode = null
       const found = findDevice(hello[1])
       if (found) { device = found; console.log('设备', device, '(会话', hello[1] + ')') }
       else console.log('警告：两个实例都没找到 scrcpy_' + hello[1] + '，用', device)

@@ -53,6 +53,8 @@ powershell.exe -NoProfile -File "C:\Users\jeff\ascrcpy-p1-1216\gwloop.ps1"
 
 控制数据报用 ASCII。PROBE 携带八位十六进制 scid 和序号，空格填至 1168 B，绑定会话前原样回显。HELLO 携带 scid 和 32 位十六进制会话标识，READY 回同一标识。REPORT 每秒携带会话标识和 0–10000 的丢包估算值（万分比）。网关按字节预算节流，默认 32 Mbps，报告超过 8% 时 24 Mbps。等待队列超过约 180 ms 的预算时丢弃新普通帧，新 IDR 清空旧队列。未调整编码器码率。
 
+`videoStats` 中的 `datagrams`、`sentBytes` 是调用 `udp.send()` 的次数和字节数；`sendErrors` 是同步抛出或发送回调返回错误的次数，`lastSendErrorCode` 保留最近错误码。发送回调成功只表示本机协议栈接受发送，不代表手机已收到。
+
 视频报文使用大端，头长 52 B，以下为字节偏移。
 
 |偏移|字段|
