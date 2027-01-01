@@ -36,6 +36,7 @@ function findDevice(sessionId) {
 function serve(rs) {
   const udp = require('dgram').createSocket('udp4')
   let session, local, stream, openTimer, ready = false, closed = false, last = Date.now()
+  let lastPacketSentAt = 0
   let seq = 0, frames = 0, keys = 0, dropped = 0, limit = 4000 // bytes/ms, 32 Mbps
   let queue = [], budget = 0, previous = performance.now()
   // Only ASV1 sends are counted. Keep timestamps off the wire (Buffer properties).
@@ -110,6 +111,7 @@ function serve(rs) {
     releaseLocal()
     session = null
     ready = false
+    lastPacketSentAt = 0
     queue = []
     frames = keys = dropped = 0
     sendErrorTotal = 0
@@ -147,6 +149,11 @@ function serve(rs) {
       window.sentBytes += packet.length
       window.datagrams++
       sendDatagram(packet, session.port, peerAddr)
+      lastPacketSentAt = now
+    }
+    if (session && ready && queue.length === 0 && now - lastPacketSentAt >= 500) {
+      sendDatagram('ALIVE ' + session.key, session.port, peerAddr)
+      lastPacketSentAt = now
     }
   }, 2)
   const createParser = owner => reader(frame => {
@@ -187,6 +194,7 @@ function serve(rs) {
       if (!ready) {
         if (chunk[0] !== 0) return resetSession('bad dummy')
         ready = true
+        lastPacketSentAt = performance.now()
         sendReady()
         chunk = chunk.subarray(1)
       }

@@ -51,7 +51,7 @@ powershell.exe -NoProfile -File "C:\Users\jeff\ascrcpy-p1-1216\gwloop.ps1"
 
 ## ASV1 线格式
 
-控制数据报用 ASCII。PROBE 携带八位十六进制 scid 和序号，空格填至 1168 B，绑定会话前原样回显。HELLO 携带 scid 和 32 位十六进制会话标识，READY 回同一标识。REPORT 每秒携带会话标识和 0–10000 的丢包估算值（万分比）。网关按字节预算节流，默认 32 Mbps，报告超过 8% 时 24 Mbps。等待队列超过约 180 ms 的预算时丢弃新普通帧，新 IDR 清空旧队列。未调整编码器码率。
+控制数据报用 ASCII。PROBE 携带八位十六进制 scid 和序号，空格填至 1168 B，绑定会话前原样回显。HELLO 携带 scid 和 32 位十六进制会话标识，READY 回同一标识。会话就绪且发送队列为空超过 500 ms 时，网关向对端发送 `ALIVE <key>` 保活数据报；保活包不计入 `sentBytes`、`datagrams`、`seq`，客户端核对 key 一致后仅刷新收包活性（不进入重组器，不计入 `receivedPackets` 或 `invalidPackets`），错误 key 按非法包拒绝。REPORT 每秒携带会话标识和 0–10000 的丢包估算值（万分比）。网关按字节预算节流，默认 32 Mbps，报告超过 8% 时 24 Mbps。等待队列超过约 180 ms 的预算时丢弃新普通帧，新 IDR 清空旧队列。未调整编码器码率。
 
 `videoStats` 中的 `datagrams`、`sentBytes` 是调用 `udp.send()` 的次数和字节数；`sendErrors` 是同步抛出或发送回调返回错误的次数，`lastSendErrorCode` 保留最近错误码。发送回调成功只表示本机协议栈接受发送，不代表手机已收到。
 
@@ -66,4 +66,4 @@ powershell.exe -NoProfile -File "C:\Users\jeff\ascrcpy-p1-1216\gwloop.ps1"
 
 载荷为 Annex B H.264。检测到 NAL type 5 时在帧前加上最新 CONFIG（SPS/PPS）。分片大小为 min(1100, 合并长度)，末片补零。每 10 个数据片成组，尾组按剩余片数缩短，普通组加 3 个、IDR 组加 5 个 RS 校验片。组内前 k 片为原文，收到任意 k 个不同符号即可恢复。Node WASM 和 Android Backblaze 使用相同的跨端测试向量。
 
-手机最多缓存 12 帧、8 MiB 合并载荷，单帧上限 2 MiB，另有纠错工作区。整帧缺号等 250 ms，缺片按 250 ms 加帧长/1500 ms 等待。超时丢弃参考链，控制通道发 0x11 重置视频，重试间隔按 900、1800、3600 ms 退避；收到完整 IDR 和 CONFIG 才恢复。手机 前台连续 2 秒无有效包时主动请求 RESET_VIDEO，尝试恢复后仍连续 6 秒无有效包、前台 15 秒无完整帧或后台 120 秒无有效包即失败。重启模拟器导致已有 server 消失时需重建整个投屏会话。
+手机最多缓存 12 帧、8 MiB 合并载荷，单帧上限 2 MiB，另有纠错工作区。整帧缺号等 250 ms，缺片按 250 ms 加帧长/1500 ms 等待。超时丢弃参考链，控制通道发 0x11 重置视频，重试间隔按 900、1800、3600 ms 退避；收到完整 IDR 和 CONFIG 才恢复。手机前台连续 2 秒无有效包（含 `ALIVE <key>` 保活）时主动请求 RESET_VIDEO，尝试恢复后仍连续 6 秒无有效包、前台处于未同步状态持续 15 秒未恢复出完整帧或后台 120 秒无有效包即失败。重启模拟器导致已有 server 消失时需重建整个投屏会话。

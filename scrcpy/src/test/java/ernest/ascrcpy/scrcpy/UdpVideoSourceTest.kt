@@ -163,4 +163,114 @@ class UdpVideoSourceTest {
             }
         }
     }
+
+    private fun scriptedSocket(script: () -> ByteArray?): DatagramSocket = object : DatagramSocket() {
+        override fun send(p: DatagramPacket) {
+            // Swallow REPORT packets in unit tests using scripted receive.
+        }
+        override fun receive(p: DatagramPacket) {
+            val next = script() ?: throw java.net.SocketTimeoutException()
+            next.copyInto(p.data, 0, 0, next.size)
+            p.length = next.size
+        }
+    }
+
+    @Test fun aliveKeepalivePreventsSilentResetAndKeyframeTimeoutBeyond15Seconds(): Unit = runBlocking {
+        var now = 0L
+        val aliveBytes = "ALIVE $key".toByteArray(Charsets.US_ASCII)
+        val queue = ArrayDeque<Pair<Long, ByteArray>>()
+        idrPackets(0, startSeq = 0, width = 2048, height = 930).take(2).forEach { queue.add(0L to it) }
+        for (step in 1..40) queue.add(step * 500L to aliveBytes) // 20,000ms of static keepalive
+        idrPackets(1, startSeq = 2, width = 2048, height = 930).take(2).forEach { queue.add(20_500L to it) }
+
+        scriptedSocket {
+            val item = queue.removeFirstOrNull() ?: return@scriptedSocket null
+            now = item.first
+            item.second
+        }.use { socket ->
+            val meter = VideoMeter(true, now)
+            val traces = mutableListOf<String>()
+            val source = UdpVideoSource(UdpSession(socket, token, key), meter, { now }, traces::add) {
+                error("unexpected reset while alive")
+            }
+            assertEquals(0, (source.next() as VideoEvent.Frame).unit.number)
+            val nextFrame = source.next() as VideoEvent.Frame
+            assertEquals(1, nextFrame.unit.number)
+            assertEquals(0, meter.resets)
+            assertEquals(4, meter.receivedPackets.get())
+            assertTrue(traces.none { it.contains("no valid UDP packet") })
+            assertTrue(meter.sample(20_500L)!!.contains(""""invalidPackets":0"""))
+        }
+    }
+
+    @Test fun wrongKeyAliveIsRejectedAsInvalidAndDoesNotPreventTimeout(): Unit = runBlocking {
+        var now = 0L
+        val badAlive = "ALIVE ${"0".repeat(32)}".toByteArray(Charsets.US_ASCII)
+        val queue = ArrayDeque<Pair<Long, ByteArray>>()
+        idrPackets(0, startSeq = 0, width = 2048, height = 930).take(2).forEach { queue.add(0L to it) }
+        queue.add(1000L to badAlive)
+        queue.add(2100L to badAlive)
+        queue.add(8200L to badAlive)
+
+        scriptedSocket {
+            val item = queue.removeFirstOrNull() ?: return@scriptedSocket null
+            now = item.first
+            item.second
+        }.use { socket ->
+            val meter = VideoMeter(true, now)
+            val source = UdpVideoSource(UdpSession(socket, token, key), meter, { now }) {}
+            assertEquals(0, (source.next() as VideoEvent.Frame).unit.number)
+            val failure = runCatching { source.next() }.exceptionOrNull()
+            assertEquals("UDP video timeout", failure?.message)
+            assertEquals(2, meter.receivedPackets.get())
+            assertTrue(meter.sample(8200L)!!.contains(""""invalidPackets":3"""))
+        }
+    }
+
+    @Test fun unsyncedStreamWithAliveStillTriggersKeyframeRecoveryTimeoutAfter15Seconds(): Unit = runBlocking {
+        var now = 0L
+        val aliveBytes = "ALIVE $key".toByteArray(Charsets.US_ASCII)
+        val queue = ArrayDeque<Pair<Long, ByteArray>>()
+        idrPackets(0, startSeq = 0, width = 2048, height = 930).take(2).forEach { queue.add(0L to it) }
+        for (step in 1..34) queue.add(step * 500L to aliveBytes) // 17,000ms without keyframe after lostReference
+
+        scriptedSocket {
+            val item = queue.removeFirstOrNull() ?: return@scriptedSocket null
+            now = item.first
+            item.second
+        }.use { socket ->
+            var resets = 0
+            val source = UdpVideoSource(UdpSession(socket, token, key), clockMs = { now }) { resets++ }
+            assertEquals(0, (source.next() as VideoEvent.Frame).unit.number)
+            source.lostReference()
+            val failure = runCatching { source.next() }.exceptionOrNull()
+            assertEquals("UDP keyframe recovery timeout", failure?.message)
+            assertTrue(resets > 0)
+        }
+    }
+
+    @Test fun stoppingAliveAfterStaticPeriodStillTriggersVideoTimeout(): Unit = runBlocking {
+        var now = 0L
+        val aliveBytes = "ALIVE $key".toByteArray(Charsets.US_ASCII)
+        val queue = ArrayDeque<Pair<Long, ByteArray>>()
+        idrPackets(0, startSeq = 0, width = 2048, height = 930).take(2).forEach { queue.add(0L to it) }
+        queue.add(500L to aliveBytes)
+        queue.add(1000L to aliveBytes)
+
+        scriptedSocket {
+            val item = queue.removeFirstOrNull()
+            if (item != null) {
+                now = item.first
+                item.second
+            } else {
+                now += 1000L
+                null
+            }
+        }.use { socket ->
+            val source = UdpVideoSource(UdpSession(socket, token, key), clockMs = { now }) {}
+            assertEquals(0, (source.next() as VideoEvent.Frame).unit.number)
+            val failure = runCatching { source.next() }.exceptionOrNull()
+            assertEquals("UDP video timeout", failure?.message)
+        }
+    }
 }

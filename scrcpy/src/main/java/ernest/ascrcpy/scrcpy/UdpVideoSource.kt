@@ -25,10 +25,12 @@ internal class UdpVideoSource(
     private val reset: suspend () -> Unit,
 ) : VideoSource {
     private val packet = DatagramPacket(ByteArray(1201), 1201)
+    private val alivePacket = "ALIVE ${session.key}".toByteArray(Charsets.US_ASCII)
     private var lastPacket = clockMs()
     private var lastLoopAt = lastPacket
     private val buffer = UdpReassembler(session.token, lastPacket, meter)
     private var lastFrame = lastPacket
+    private var unsyncedSince: Long? = lastPacket
     private var reportTime = lastPacket
     private var recoveryStarted: Long? = null
     private var base: Int? = null
@@ -111,6 +113,7 @@ internal class UdpVideoSource(
                 meter.setLive(live)
                 lastPacket = clockMs()
                 lastFrame = lastPacket
+                unsyncedSince = lastPacket
                 recoveryStarted = null
                 reportTime = lastPacket
                 base = null
@@ -128,10 +131,15 @@ internal class UdpVideoSource(
                 recoveryStarted = now
                 buffer.loseSync(now)
             }
+            if (live) {
+                if (buffer.isSynced) unsyncedSince = null
+                else if (unsyncedSince == null) unsyncedSince = now
+            }
             val recovery = recoveryStarted
+            val unsynced = unsyncedSince
             check(!live || recovery == null || now - recovery < 6000) { "UDP video timeout" }
             check(live || now - lastPacket < 120000) { "UDP background timeout" }
-            check(!live || now - lastFrame < 15000) { "UDP keyframe recovery timeout" }
+            check(!live || unsynced == null || now - unsynced < 15000) { "UDP keyframe recovery timeout" }
             meter.updateLink(
                 UdpLinkSnapshot(
                     lastPacketAtMs = lastPacket,
@@ -155,6 +163,7 @@ internal class UdpVideoSource(
             if (live) buffer.poll(now)?.let {
                 meter.assembledFrames.incrementAndGet()
                 lastFrame = now
+                unsyncedSince = null
                 return VideoEvent.Frame(it)
             }
             if (live && buffer.requestReset(now)) {
@@ -171,6 +180,12 @@ internal class UdpVideoSource(
             }
             val arrival = clockMs()
             meter.recordReceiveBlock(arrival - receiveStarted)
+            if (isAlivePacket(packet.data, packet.length)) {
+                if (recoveryStarted != null) trace("UDP packets resumed after ${arrival - lastPacket}ms")
+                recoveryStarted = null
+                lastPacket = arrival
+                continue
+            }
             buffer.accept(packet.data, packet.length, arrival, assemble = live)?.let {
                 if (recoveryStarted != null) trace("UDP packets resumed after ${arrival - lastPacket}ms")
                 recoveryStarted = null
@@ -179,5 +194,13 @@ internal class UdpVideoSource(
                 record(it)
             }
         }
+    }
+
+    private fun isAlivePacket(data: ByteArray, length: Int): Boolean {
+        if (length != alivePacket.size) return false
+        for (i in 0 until length) {
+            if (data[i] != alivePacket[i]) return false
+        }
+        return true
     }
 }

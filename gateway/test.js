@@ -152,8 +152,24 @@ function testSessionReset(badChunk) {
   assert.equal(records[3].droppedFrames, 0)
   assert.equal(records[3].sendErrors, 1)
   assert.equal(records[3].lastSendErrorCode, 'EIO')
+  // Queue is now empty and lastPacketSentAt is 2000; ALIVE fires every 500ms without affecting stats or seq.
+  now = 2499
+  tick()
+  assert.equal(sent.filter(m => typeof m === 'string' && m.startsWith('ALIVE ')).length, 0)
+  now = 2500
+  tick()
+  assert.deepEqual(sent.filter(m => typeof m === 'string' && m.startsWith('ALIVE ')), ['ALIVE ' + 'a'.repeat(32)])
+  now = 2999
+  tick()
+  assert.equal(sent.filter(m => typeof m === 'string' && m.startsWith('ALIVE ')).length, 1)
+  now = 3000
+  tick()
+  assert.equal(sent.filter(m => typeof m === 'string' && m.startsWith('ALIVE ')).length, 2)
+  assert.equal(records[4].kind, 'second')
+  assert.equal(records[4].datagrams, 6)
+  assert.equal(records[4].sentBytes, 6 * 60)
   stop()
-  const summary = records[4]
+  const summary = records[5]
   assert.equal(summary.kind, 'summary')
   assert.equal(summary.sessionNo, 3)
   assert.equal(summary.datagrams, 291)
@@ -166,9 +182,9 @@ function testSessionReset(badChunk) {
   hello()
   closing = true
   finish('test')
-  assert.equal(records[5].kind, 'summary')
-  assert.equal(records[5].sessionNo, 4)
-  assert.equal(records[5].datagrams, 0)
+  assert.equal(records[6].kind, 'summary')
+  assert.equal(records[6].sessionNo, 4)
+  assert.equal(records[6].datagrams, 0)
 }
 testSessionReset()
 testSessionReset(Buffer.from([1]))
