@@ -38,6 +38,39 @@ function serve(rs) {
   let session, local, stream, openTimer, ready = false, closed = false, last = Date.now()
   let seq = 0, frames = 0, keys = 0, dropped = 0, limit = 4000 // bytes/ms, 32 Mbps
   let queue = [], budget = 0, previous = performance.now()
+  // Only ASV1 sends are counted. Keep timestamps off the wire (Buffer properties).
+  let sessionNo = 0, started, sampled, window, totals
+  function counters() {
+    return {droppedFrames: 0, idrDiscardPackets: 0, sentBytes: 0, datagrams: 0,
+      rsMs: 0, maxQueueAgeMs: 0, lossBps: null, reports: 0}
+  }
+  function queueAge(now) {
+    return queue.length ? Math.max(0, Math.floor(now - queue[0].queuedAt)) : 0
+  }
+  function observeQueue(now) {
+    window.maxQueueAgeMs = Math.max(window.maxQueueAgeMs, queueAge(now))
+  }
+  function logStats(now, summary = false) {
+    observeQueue(now)
+    for (const name of ['droppedFrames', 'idrDiscardPackets', 'sentBytes', 'datagrams', 'rsMs', 'reports']) {
+      totals[name] += window[name]
+    }
+    totals.maxQueueAgeMs = Math.max(totals.maxQueueAgeMs, window.maxQueueAgeMs)
+    if (window.reports) totals.lossBps = window.lossBps
+    const stats = summary ? totals : window
+    console.log(JSON.stringify({event: 'videoStats', side: 'gateway', kind: summary ? 'summary' : 'second',
+      tsMs: Date.now(), sessionNo, elapsedMs: Math.round(now - (summary ? started : sampled)),
+      limit, queuePackets: queue.length, oldestMs: queueAge(now), ...stats, rsMs: +stats.rsMs.toFixed(3)}))
+    sampled = now
+    window = counters()
+  }
+  const timedRs = {
+    encode(shards, k, parity) {
+      const before = performance.now()
+      try { return rs.encode(shards, k, parity) }
+      finally { window.rsMs += performance.now() - before }
+    }
+  }
   function releaseLocal() {
     clearTimeout(openTimer)
     stream?.destroy()
@@ -51,6 +84,7 @@ function serve(rs) {
   // 只结束当前会话，不关 UDP 端口 —— 端口一关，手机端立刻 ICMP Port Unreachable
   function resetSession(reason) {
     if (closed) return
+    if (session) logStats(performance.now(), true)
     releaseLocal()
     session = null
     ready = false
@@ -62,6 +96,7 @@ function serve(rs) {
   function finish(reason) {
     if (closed) return
     closed = true
+    if (session) logStats(performance.now(), true)
     releaseLocal()
     udp.close()
     clearInterval(timer)
@@ -73,6 +108,10 @@ function serve(rs) {
       return resetSession('idle')
     }
     const now = performance.now()
+    if (session) {
+      if (queue.length) observeQueue(now)
+      if (now - sampled >= 1000) logStats(now)
+    }
     budget = Math.min(16000, budget + (now - previous) * limit)
     previous = now
     while (queue.length && session && budget >= queue[0].length) {
@@ -81,6 +120,8 @@ function serve(rs) {
       packet.writeUInt32BE(seq, 20)
       seq = (seq + 1) >>> 0
       udp.send(packet, session.port, peerAddr)
+      window.sentBytes += packet.length
+      window.datagrams++
     }
   }, 2)
   const createParser = owner => reader(frame => {
@@ -89,12 +130,18 @@ function serve(rs) {
     if (frame.config) {
       keys++
       console.log('IDR', frame.number, frame.width, frame.height, 'config bytes', frame.config.length)
+      observeQueue(performance.now())
+      window.idrDiscardPackets += queue.length
       queue = []
     } else if (queue.length * 1152 > limit * 180) {
+      window.droppedFrames++
       dropped++ // a gap in frame numbers triggers a controlled reset
       return
     }
-    queue = queue.concat(packetize(rs, session.token, frame))
+    const packets = packetize(timedRs, session.token, frame)
+    const queuedAt = performance.now()
+    for (const packet of packets) packet.queuedAt = queuedAt
+    queue = queue.concat(packets)
   })
   function sendReady() {
     if (closed || !session) return
@@ -152,6 +199,10 @@ function serve(rs) {
     if (!session) {
       if (!hello) return
       session = {id: hello[1], key: hello[2], token: Buffer.from(hello[2], 'hex'), port: from.port, startedAt: Date.now()}
+      sessionNo++
+      started = sampled = performance.now()
+      totals = counters()
+      window = counters()
       const found = findDevice(hello[1])
       if (found) { device = found; console.log('设备', device, '(会话', hello[1] + ')') }
       else console.log('警告：两个实例都没找到 scrcpy_' + hello[1] + '，用', device)
@@ -169,6 +220,8 @@ function serve(rs) {
     const report = /^REPORT ([0-9a-f]{32}) (\d{1,5})$/.exec(text)
     if (ready && report && report[1] === session.key && +report[2] <= 10000) {
       last = Date.now()
+      window.lossBps = +report[2]
+      window.reports++
       const loss = +report[2] / 100
       limit = loss > 8 ? 3000 : 4000
       if (loss > 0) console.log('loss %', loss)

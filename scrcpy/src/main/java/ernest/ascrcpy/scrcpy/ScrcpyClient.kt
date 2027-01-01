@@ -187,7 +187,7 @@ class ScrcpyClient internal constructor(
                 val sampler = launch {
                     while (isActive) {
                         delay(1000)
-                        meter.sample(monotonicMs())
+                        meter.sample(monotonicMs())?.let(::trace)
                     }
                 }
                 try {

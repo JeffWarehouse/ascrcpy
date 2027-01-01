@@ -26,7 +26,7 @@ internal class UdpVideoSource(
 ) : VideoSource {
     private val packet = DatagramPacket(ByteArray(1201), 1201)
     private var lastPacket = clockMs()
-    private val buffer = UdpReassembler(session.token, lastPacket)
+    private val buffer = UdpReassembler(session.token, lastPacket, meter)
     private var lastFrame = lastPacket
     private var reportTime = lastPacket
     private var recoveryStarted: Long? = null
@@ -47,6 +47,7 @@ internal class UdpVideoSource(
     fun setVisible(visible: Boolean, attached: Boolean) {
         if (!visible) mode.set(Mode.HIDDEN)
         else mode.compareAndSet(Mode.HIDDEN, if (attached) Mode.DISCARD else Mode.WAIT_SURFACE)
+        meter.setLive(live)
     }
 
     fun surfaceChanged(attached: Boolean): Boolean {
@@ -55,6 +56,7 @@ internal class UdpVideoSource(
             mode.compareAndSet(Mode.DISCARD, Mode.WAIT_SURFACE)
             mode.compareAndSet(Mode.DRAIN, Mode.WAIT_SURFACE)
         }
+        meter.setLive(live)
         return !live
     }
 
@@ -102,6 +104,7 @@ internal class UdpVideoSource(
             if (mode.get() == Mode.DRAIN) {
                 discardBacklog()
                 if (!mode.compareAndSet(Mode.DRAIN, Mode.LIVE)) continue
+                meter.setLive(live)
                 lastPacket = clockMs()
                 lastFrame = lastPacket
                 recoveryStarted = null
@@ -138,6 +141,7 @@ internal class UdpVideoSource(
             }
             if (live) buffer.pollSizeChange()?.let { return VideoEvent.Size(it) }
             if (live) buffer.poll(now)?.let {
+                meter.assembledFrames.incrementAndGet()
                 lastFrame = now
                 return VideoEvent.Frame(it)
             }
@@ -156,6 +160,7 @@ internal class UdpVideoSource(
                 if (recoveryStarted != null) trace("UDP packets resumed after ${arrival - lastPacket}ms")
                 recoveryStarted = null
                 lastPacket = arrival
+                meter.receivedPackets.incrementAndGet()
                 record(it)
             }
         }

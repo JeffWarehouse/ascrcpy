@@ -115,3 +115,11 @@ visible frame contents and touch-coordinate accuracy.
 
 Implement these behind existing boundaries; do not fold transport or scrcpy protocol logic into
 Compose code.
+
+<!-- shared-trellis-task-guardrails:start -->
+## Trellis 任务创建护栏
+
+本项目已注册到 shared-agent-context，项目 ID 是 `proj-ascrcpy`。
+
+> 共享层登记流程（接入 Trellis、开工绑定 Work、closeout）只在项目群 AGENTS.md §0.1 维护：`~/Obsidian/Notes/06-SYSTEM/Agent协作/项目群-AGENTS.md`，这里不再重复。
+<!-- shared-trellis-task-guardrails:end -->

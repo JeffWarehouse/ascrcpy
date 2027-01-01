@@ -44,7 +44,7 @@ test().catch(e=>{ console.error(e); process.exitCode=1 })
 function testSessionReset(badChunk) {
   const {EventEmitter} = require('events')
   const udp = Object.assign(new EventEmitter(), {bind(port, ip) { assert.equal(port, 41690); assert.equal(ip, badChunk ? '100.64.0.1' : '0.0.0.0') },
-    close() { assert.fail('reset closed the UDP listener') }})
+    close() { assert(closing, 'reset closed the UDP listener') }})
   const sent = [], sockets = [], retries = []
   udp.send = (msg, port, ip) => {
     assert.equal(ip, peer.address)
@@ -56,7 +56,8 @@ function testSessionReset(badChunk) {
     sockets.push(socket)
     return socket
   }}
-  let fail = false, device
+  let closing = false, fail = false, device, tick, finish, now = 0
+  const records = []
   const mocks = {
     net, dgram: {createSocket: () => udp},
     child_process: {execFileSync: (...args) => {
@@ -67,15 +68,21 @@ function testSessionReset(badChunk) {
       return args[1].includes('get-state') ? 'device' : '12103'
     }},
     '@subspace/reed-solomon-erasure.wasm': {
-      ReedSolomonErasure: {fromCurrentDirectory: () => ({then: serve => serve({})})}
+      ReedSolomonErasure: {fromCurrentDirectory: () => ({then: serve => serve({encode() { now += 0.25; return 0 }})})}
     }
   }
   const peer = {address: '100.64.0.2', port: 1234}
   const source = require('fs').readFileSync(require.resolve('./gateway'), 'utf8')
   const context = {
-    require: name => mocks[name] || require(name), Buffer, performance,
-    process: {env: {}, argv: ['node','gateway.js', ...(badChunk ? ['100.64.0.1',peer.address] : ['0.0.0.0','auto'])], on() {}},
-    setTimeout: fn => retries.push(fn), clearTimeout() {}, setInterval() {}, clearInterval() {}
+    require: name => mocks[name] || require(name), Buffer, performance: {now: () => now},
+    console: {log(line) {
+      if (typeof line === 'string' && line.startsWith('{')) {
+        assert(!line.includes('a'.repeat(32)))
+        records.push(JSON.parse(line))
+      }
+    }, warn() {}},
+    process: {env: {}, argv: ['node','gateway.js', ...(badChunk ? ['100.64.0.1',peer.address] : ['0.0.0.0','auto'])], on(event, fn) { if (event === 'SIGINT') finish = fn }},
+    setTimeout: fn => retries.push(fn), clearTimeout() {}, setInterval(fn) { tick = fn }, clearInterval() {}
   }
   require('vm').runInNewContext(source, context)
   const stop = () => udp.emit('message', Buffer.from('STOP ' + 'a'.repeat(32)), peer)
@@ -113,6 +120,48 @@ function testSessionReset(badChunk) {
   sockets[1].emit('data', Buffer.from([0]))
   hello()
   assert.deepEqual(sent, Array(2).fill('READY ' + 'a'.repeat(32)))
+  assert.deepEqual(records.map(r => r.sessionNo), [1, 2])
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 950'), peer)
+  const frame = Buffer.from('00000000000000000000000400000141', 'hex')
+  const idr = Buffer.from(frame)
+  idr[15] = 101
+  sockets[1].emit('data', Buffer.concat([
+    Buffer.from('683236348000000000000800000003a240000000000000000000000400000167', 'hex'),
+    ...Array(119).fill(frame)
+  ]))
+  now = 1000
+  tick()
+  const first = records[2]
+  assert.equal(first.kind, 'second')
+  assert.equal(first.lossBps, 950)
+  assert.equal(first.limit, 3000)
+  assert.equal(first.queuePackets, 472)
+  assert.equal(first.oldestMs, 999)
+  assert.equal(first.droppedFrames, 1)
+  assert.equal(first.rsMs, 29.5)
+  assert.equal(sent.filter(Buffer.isBuffer).length, 285)
+  sockets[1].emit('data', idr)
+  now = 2000
+  tick()
+  assert.equal(records[3].idrDiscardPackets, 187)
+  assert.equal(records[3].sentBytes, 285 * 56)
+  assert.equal(records[3].lossBps, null)
+  assert.equal(records[3].droppedFrames, 0)
+  stop()
+  const summary = records[4]
+  assert.equal(summary.kind, 'summary')
+  assert.equal(summary.sessionNo, 3)
+  assert.equal(summary.datagrams, 291)
+  assert.equal(summary.sentBytes, 285 * 56 + 6 * 60)
+  assert.equal(summary.lossBps, 950)
+  assert.equal(summary.idrDiscardPackets, 187)
+  assert.equal(summary.droppedFrames, 1)
+  hello()
+  closing = true
+  finish('test')
+  assert.equal(records[5].kind, 'summary')
+  assert.equal(records[5].sessionNo, 4)
+  assert.equal(records[5].datagrams, 0)
 }
 testSessionReset()
 testSessionReset(Buffer.from([1]))
