@@ -12,7 +12,7 @@ internal enum class AbrLevel(
     L0(maxSize = 960, videoBitRate = 1_500_000, maxFps = 20),
     L1(maxSize = 1600, videoBitRate = 2_400_000, maxFps = 20),
     L2(maxSize = 1600, videoBitRate = 3_500_000, maxFps = 30),
-    L3(maxSize = 1920, videoBitRate = 8_000_000, maxFps = 60);
+    L3(maxSize = 0, videoBitRate = 5_000_000, maxFps = 60);
 
     fun applyTo(base: ScrcpyConfig): ScrcpyConfig = base.copy(
         maxSize = maxSize,
@@ -65,7 +65,7 @@ internal class AdaptiveBitrateController(
     var currentLevel: AbrLevel = initialLevel
         private set
 
-    var currentBitRate: Int = nearestBitRate(initialLevel.maxSize, initialLevel.videoBitRate)
+    var currentBitRate: Int = nearestBitRate(initialLevel, initialLevel.videoBitRate)
         private set
 
     private var lastSampleTsMs: Long? = null
@@ -75,6 +75,8 @@ internal class AdaptiveBitrateController(
     private var lastDowngradeAtMs: Long? = null
     private var lastUpgradeAtMs: Long? = null
     private var lastUpgradeKey: String? = null
+    private var lastLevelUpgradeAtMs: Long? = null
+    private var lastLevelUpgradeKey: String? = null
     private val upgradeWindowMs = mutableMapOf<String, Long>()
 
     private data class EventCount(val tsMs: Long, val resets: Int, val timeouts: Int)
@@ -82,7 +84,7 @@ internal class AdaptiveBitrateController(
 
     fun resetForLevel(level: AbrLevel, nowMs: Long? = null) {
         currentLevel = level
-        currentBitRate = nearestBitRate(level.maxSize, level.videoBitRate)
+        currentBitRate = nearestBitRate(level, level.videoBitRate)
         highLossStreakSec = 0
         recentEvents.clear()
         upgradeSamples.clear()
@@ -142,13 +144,13 @@ internal class AdaptiveBitrateController(
             else -> null
         }
         if (downgradeReason != null) {
-            val ladder = ladderFor(currentLevel.maxSize)
+            val ladder = ladderFor(currentLevel)
             val idx = ladder.indexOf(currentBitRate).coerceAtLeast(0)
             val elapsedSinceDown = lastDowngradeAtMs?.let { sample.tsMs - it } ?: Long.MAX_VALUE
             if (idx > 0 && elapsedSinceDown >= bitrateDownCooldownMs) {
                 val fromBps = currentBitRate
                 val toBps = ladder[idx - 1]
-                recordPingPongIfRecent(bitrateKey(currentLevel.maxSize, fromBps), sample.tsMs)
+                recordPingPongIfRecent(bitrateKey(currentLevel, fromBps), sample.tsMs)
                 lastDowngradeAtMs = sample.tsMs
                 currentBitRate = toBps
                 highLossStreakSec = 0
@@ -156,22 +158,22 @@ internal class AdaptiveBitrateController(
                 upgradeSamples.clear()
                 return AbrAction.SetBitRate(fromBps = fromBps, toBps = toBps, reason = downgradeReason)
             }
-            if (idx == 0 && currentLevel.maxSize > AbrLevel.L0.maxSize && elapsedSinceDown >= restartDownCooldownMs) {
+            val downgradeTarget = nextDowngradeLevel(currentLevel)
+            if (idx == 0 && downgradeTarget != null && elapsedSinceDown >= restartDownCooldownMs) {
                 val from = currentLevel
-                val to = AbrLevel.L0
-                recordPingPongIfRecent(levelKey(from), sample.tsMs)
+                recordLevelPingPongIfRecent(levelKey(from), sample.tsMs)
                 lastDowngradeAtMs = sample.tsMs
-                resetForLevel(to, sample.tsMs)
-                return AbrAction.RestartLevel(fromLevel = from, toLevel = to, reason = downgradeReason)
+                resetForLevel(downgradeTarget, sample.tsMs)
+                return AbrAction.RestartLevel(fromLevel = from, toLevel = downgradeTarget, reason = downgradeReason)
             }
         }
 
         // 2. Conservative upgrade check using a sliding average window over active synced traffic.
-        val ladder = ladderFor(currentLevel.maxSize)
+        val ladder = ladderFor(currentLevel)
         val idx = ladder.indexOf(currentBitRate).coerceAtLeast(0)
         val nextBitRate = ladder.getOrNull(idx + 1)
-        val canUpgradeResolution = nextBitRate == null && currentLevel.maxSize <= AbrLevel.L0.maxSize
-        if (nextBitRate == null && !canUpgradeResolution) {
+        val upgradeTarget = if (nextBitRate == null) nextUpgradeLevel(currentLevel) else null
+        if (nextBitRate == null && upgradeTarget == null) {
             upgradeSamples.clear()
             return null
         }
@@ -189,9 +191,9 @@ internal class AdaptiveBitrateController(
         }
 
         val targetKey = if (nextBitRate != null) {
-            bitrateKey(currentLevel.maxSize, nextBitRate)
+            bitrateKey(currentLevel, nextBitRate)
         } else {
-            levelKey(AbrLevel.L1)
+            levelKey(upgradeTarget!!)
         }
         val requiredMs = upgradeWindowMs[targetKey] ?: BASE_UPGRADE_WINDOW_MS
 
@@ -210,10 +212,10 @@ internal class AdaptiveBitrateController(
             val weightedLoss = upgradeSamples.sumOf { it.lossBps.toLong() * it.elapsedMs }
             val avgLossBps = (weightedLoss / totalMs).toInt()
             if (avgLossBps <= UPGRADE_AVG_LOSS_BPS) {
-                lastUpgradeAtMs = sample.tsMs
-                lastUpgradeKey = targetKey
                 upgradeSamples.clear()
                 return if (nextBitRate != null) {
+                    lastUpgradeAtMs = sample.tsMs
+                    lastUpgradeKey = targetKey
                     val fromBps = currentBitRate
                     currentBitRate = nextBitRate
                     AbrAction.SetBitRate(
@@ -222,8 +224,10 @@ internal class AdaptiveBitrateController(
                         reason = "stable_${requiredMs / 1000L}s_avg${avgLossBps}",
                     )
                 } else {
+                    lastLevelUpgradeAtMs = sample.tsMs
+                    lastLevelUpgradeKey = targetKey
                     val from = currentLevel
-                    val to = AbrLevel.L1
+                    val to = upgradeTarget!!
                     resetForLevel(to, sample.tsMs)
                     AbrAction.RestartLevel(
                         fromLevel = from,
@@ -246,12 +250,22 @@ internal class AdaptiveBitrateController(
         }
     }
 
+    private fun recordLevelPingPongIfRecent(fromKey: String, nowMs: Long) {
+        if (lastLevelUpgradeAtMs != null && lastLevelUpgradeKey == fromKey &&
+            nowMs - lastLevelUpgradeAtMs!! <= LEVEL_PING_PONG_WINDOW_MS
+        ) {
+            val current = upgradeWindowMs[fromKey] ?: BASE_UPGRADE_WINDOW_MS
+            upgradeWindowMs[fromKey] = min(current * 2L, MAX_UPGRADE_WINDOW_MS)
+        }
+    }
+
     companion object {
         const val DEFAULT_BITRATE_DOWN_COOLDOWN_MS = 4_000L
         const val DEFAULT_RESTART_DOWN_COOLDOWN_MS = 8_000L
         const val BASE_UPGRADE_WINDOW_MS = 20_000L
         const val MAX_UPGRADE_WINDOW_MS = 160_000L
         const val PING_PONG_WINDOW_MS = 15_000L
+        const val LEVEL_PING_PONG_WINDOW_MS = 45_000L
         const val EVENT_WINDOW_MS = 10_000L
         const val MID_BITRATE_THRESHOLD = 2_400_000
         const val HIGH_LOSS_BPS = 1200
@@ -265,17 +279,48 @@ internal class AdaptiveBitrateController(
         private const val DEFAULT_SAMPLE_STEP_MS = 1_000L
         private const val MAX_SAMPLE_STEP_MS = 2_000L
 
+        val ULTRA_RES_BITRATES = intArrayOf(2_400_000, 3_500_000, 5_000_000, 8_000_000, 12_000_000)
         val HIGH_RES_BITRATES = intArrayOf(1_200_000, 1_800_000, 2_400_000, 3_500_000, 5_000_000, 8_000_000)
         val LOW_RES_BITRATES = intArrayOf(1_000_000, 1_500_000, 2_000_000)
 
-        private fun ladderFor(maxSize: Int): IntArray =
-            if (maxSize <= AbrLevel.L0.maxSize) LOW_RES_BITRATES else HIGH_RES_BITRATES
+        private fun tierKey(level: AbrLevel): String = when (level) {
+            AbrLevel.L0 -> "960"
+            AbrLevel.L1, AbrLevel.L2 -> "1600"
+            AbrLevel.L3 -> "orig"
+        }
 
-        private fun nearestBitRate(maxSize: Int, targetBps: Int): Int =
-            ladderFor(maxSize).minByOrNull { abs(it - targetBps) } ?: targetBps
+        private fun tierKeyForMaxSize(maxSize: Int): String = when {
+            maxSize == 0 -> "orig"
+            maxSize <= AbrLevel.L0.maxSize -> "960"
+            else -> "1600"
+        }
+
+        private fun ladderFor(level: AbrLevel): IntArray = when (level) {
+            AbrLevel.L0 -> LOW_RES_BITRATES
+            AbrLevel.L1, AbrLevel.L2 -> HIGH_RES_BITRATES
+            AbrLevel.L3 -> ULTRA_RES_BITRATES
+        }
+
+        private fun nextDowngradeLevel(level: AbrLevel): AbrLevel? = when (level) {
+            AbrLevel.L3 -> AbrLevel.L1
+            AbrLevel.L2, AbrLevel.L1 -> AbrLevel.L0
+            AbrLevel.L0 -> null
+        }
+
+        private fun nextUpgradeLevel(level: AbrLevel): AbrLevel? = when (level) {
+            AbrLevel.L0 -> AbrLevel.L1
+            AbrLevel.L1, AbrLevel.L2 -> AbrLevel.L3
+            AbrLevel.L3 -> null
+        }
+
+        private fun nearestBitRate(level: AbrLevel, targetBps: Int): Int =
+            ladderFor(level).minByOrNull { abs(it - targetBps) } ?: targetBps
+
+        private fun bitrateKey(level: AbrLevel, bitRate: Int): String =
+            "br:${tierKey(level)}:$bitRate"
 
         private fun bitrateKey(maxSize: Int, bitRate: Int): String =
-            "br:${if (maxSize <= AbrLevel.L0.maxSize) 960 else 1600}:$bitRate"
+            "br:${tierKeyForMaxSize(maxSize)}:$bitRate"
 
         private fun levelKey(level: AbrLevel): String = "lv:${level.name}"
 

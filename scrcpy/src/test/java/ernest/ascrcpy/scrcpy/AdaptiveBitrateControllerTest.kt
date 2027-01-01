@@ -44,22 +44,24 @@ class AdaptiveBitrateControllerTest {
     @Test
     fun stepsBitRateDownWithZeroRestartAndFourSecondCooldown() {
         val abr = AdaptiveBitrateController(AbrLevel.L3)
-        assertEquals(8_000_000, abr.currentBitRate)
+        assertEquals(0, abr.currentLevel.maxSize)
+        assertEquals(5_000_000, abr.currentBitRate)
+        assertEquals(60, abr.currentLevel.maxFps)
         assertNull(abr.onSample(sample(1_000, lossBps = 1200)))
         assertNull(abr.onSample(sample(2_000, lossBps = 1500)))
         assertNull(abr.onSample(sample(3_000, lossBps = 2000)))
         val down1 = abr.onSample(sample(4_000, lossBps = 1200))
-        assertEquals(AbrAction.SetBitRate(8_000_000, 5_000_000, "loss_high_4s"), down1)
+        assertEquals(AbrAction.SetBitRate(5_000_000, 3_500_000, "loss_high_4s"), down1)
         assertEquals(AbrLevel.L3, abr.currentLevel)
-        assertEquals(5_000_000, abr.currentBitRate)
+        assertEquals(3_500_000, abr.currentBitRate)
 
         // 4s cooldown blocks until ts=8_000.
         assertNull(abr.onSample(sample(5_000, lossBps = 2500)))
         assertNull(abr.onSample(sample(6_000, lossBps = 2500)))
         assertNull(abr.onSample(sample(7_000, lossBps = 2500)))
         val down2 = abr.onSample(sample(8_000, lossBps = 2500))
-        assertEquals(AbrAction.SetBitRate(5_000_000, 3_500_000, "loss_high_4s"), down2)
-        assertEquals(3_500_000, abr.currentBitRate)
+        assertEquals(AbrAction.SetBitRate(3_500_000, 2_400_000, "loss_high_4s"), down2)
+        assertEquals(2_400_000, abr.currentBitRate)
     }
 
     @Test
@@ -223,6 +225,105 @@ class AdaptiveBitrateControllerTest {
         assertNull(abr.onSample(sample(5_000, lossBps = 1500)))
         assertNull(abr.onSample(sample(6_000, lossBps = 1500)))
         assertNull(abr.onSample(sample(7_000, lossBps = 1500)))
-        assertEquals(5_000_000, (abr.onSample(sample(8_000, lossBps = 1500)) as AbrAction.SetBitRate).toBps)
+        assertEquals(3_500_000, (abr.onSample(sample(8_000, lossBps = 1500)) as AbrAction.SetBitRate).toBps)
+    }
+
+    @Test
+    fun upgradesFromL2ThroughOriginalToTwelveMbpsCeiling() {
+        val abr = AdaptiveBitrateController(AbrLevel.L2) // 1600p / 3.5M
+        var ts = 0L
+        fun advanceClean(seconds: Long): AbrAction? {
+            var last: AbrAction? = null
+            repeat(seconds.toInt()) {
+                ts += 1_000L
+                last = abr.onSample(sample(ts, lossBps = 0))
+            }
+            return last
+        }
+
+        // L2: 3.5M -> 5M -> 8M -> RestartLevel(L2, L3)
+        assertEquals(AbrAction.SetBitRate(3_500_000, 5_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.SetBitRate(5_000_000, 8_000_000, "stable_20s_avg0"), advanceClean(20))
+        val toL3 = advanceClean(20)
+        assertEquals(AbrAction.RestartLevel(AbrLevel.L2, AbrLevel.L3, "stable_20s_avg0"), toL3)
+        assertEquals(AbrLevel.L3, abr.currentLevel)
+        assertEquals(0, abr.currentLevel.maxSize)
+        assertEquals(5_000_000, abr.currentBitRate)
+        assertEquals(60, abr.currentLevel.maxFps)
+
+        // L3 (maxSize=0 must NOT be misclassified as L0): 5M -> 8M -> 12M, then capped at 12M.
+        assertEquals(AbrAction.SetBitRate(5_000_000, 8_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.SetBitRate(8_000_000, 12_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertNull(advanceClean(40))
+        assertEquals(AbrLevel.L3, abr.currentLevel)
+        assertEquals(12_000_000, abr.currentBitRate)
+    }
+
+    @Test
+    fun downgradesL3ToL1AndDoublesLevelUpgradeWindowOnRollbackWithin45Seconds() {
+        val abr = AdaptiveBitrateController(AbrLevel.L2) // 1600p / 3.5M
+        var ts = 0L
+        fun advanceClean(seconds: Long): AbrAction? {
+            var last: AbrAction? = null
+            repeat(seconds.toInt()) {
+                ts += 1_000L
+                val action = abr.onSample(sample(ts, lossBps = 0))
+                if (action != null) last = action
+            }
+            return last
+        }
+
+        fun failDownL3ToL1(): AbrAction.RestartLevel {
+            // 5M -> 3.5M (ts + 1s)
+            ts += 1_000L
+            assertEquals(
+                AbrAction.SetBitRate(5_000_000, 3_500_000, "timeouts_2_10s"),
+                abr.onSample(sample(ts, reassemblyTimeoutsDelta = 2)),
+            )
+            // 3.5M -> 2.4M (4s cooldown)
+            ts += 4_000L
+            assertEquals(
+                AbrAction.SetBitRate(3_500_000, 2_400_000, "timeouts_2_10s"),
+                abr.onSample(sample(ts, reassemblyTimeoutsDelta = 2)),
+            )
+            // 2.4M -> RestartLevel(L3, L1) (8s cooldown; total 13s <= 45s)
+            repeat(7) {
+                ts += 1_000L
+                assertNull(abr.onSample(sample(ts, lossBps = 2500)))
+            }
+            ts += 1_000L
+            return abr.onSample(sample(ts, lossBps = 2500)) as AbrAction.RestartLevel
+        }
+
+        // Reach L3 from L2: 3.5M -> 5M -> 8M -> L3
+        assertEquals(AbrAction.SetBitRate(3_500_000, 5_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.SetBitRate(5_000_000, 8_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.RestartLevel(AbrLevel.L2, AbrLevel.L3, "stable_20s_avg0"), advanceClean(20))
+
+        // First rollback within 45s doubles L3 window: 20s -> 40s.
+        assertEquals(AbrAction.RestartLevel(AbrLevel.L3, AbrLevel.L1, "loss_high_8s"), failDownL3ToL1())
+        assertEquals(AbrLevel.L1, abr.currentLevel)
+        assertEquals(2_400_000, abr.currentBitRate)
+        assertEquals(40_000L, abr.upgradeWindowFor(AbrLevel.L3))
+
+        // Also verify L3 restart-cooldown step: back up from L1 (2.4M -> 3.5M -> 5M -> 8M -> L3 after 40s).
+        assertEquals(AbrAction.SetBitRate(2_400_000, 3_500_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.SetBitRate(3_500_000, 5_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.SetBitRate(5_000_000, 8_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertNull(advanceClean(39))
+        assertEquals(AbrAction.RestartLevel(AbrLevel.L1, AbrLevel.L3, "stable_40s_avg0"), advanceClean(1))
+
+        // Second rollback -> 80s.
+        assertEquals(AbrAction.RestartLevel(AbrLevel.L3, AbrLevel.L1, "loss_high_8s"), failDownL3ToL1())
+        assertEquals(80_000L, abr.upgradeWindowFor(AbrLevel.L3))
+
+        // Third cycle -> 160s.
+        assertEquals(AbrAction.SetBitRate(2_400_000, 3_500_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.SetBitRate(3_500_000, 5_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertEquals(AbrAction.SetBitRate(5_000_000, 8_000_000, "stable_20s_avg0"), advanceClean(20))
+        assertNull(advanceClean(79))
+        assertEquals(AbrAction.RestartLevel(AbrLevel.L1, AbrLevel.L3, "stable_80s_avg0"), advanceClean(1))
+        assertEquals(AbrAction.RestartLevel(AbrLevel.L3, AbrLevel.L1, "loss_high_8s"), failDownL3ToL1())
+        assertEquals(160_000L, abr.upgradeWindowFor(AbrLevel.L3))
     }
 }
