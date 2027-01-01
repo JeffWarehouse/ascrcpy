@@ -22,6 +22,7 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
     val fecBlocks = AtomicInteger()
     val assembledFrames = AtomicInteger()
     val receivedPackets = AtomicInteger()
+    val nacksSent = AtomicInteger()
     private val invalidPackets = AtomicInteger()
     private val maxReceiveBlockMs = AtomicLong()
     private val maxLoopGapMs = AtomicLong()
@@ -89,7 +90,7 @@ internal class VideoMeter(udp: Boolean, private var start: Long = monotonicMs())
         val recoveryAgeMs = snapshot?.recoveryStartedAtMs?.let { now - it }
         return """{"event":"videoStats","side":"phone","kind":"second","tsMs":${System.currentTimeMillis()},"sessionNo":$sessionNo,"elapsedMs":$elapsed,"live":$live,""" +
             """"submittedBuffers":$submitted,"submittedBuffersPerSec":$fps,"maxSubmitGapMs":$gap,"lossBps":${stats.lossBps},"resets":$delta,"resetsTotal":$resetCount,""" +
-            """"receivedPackets":${receivedPackets.getAndSet(0)},"assembledFrames":${assembledFrames.getAndSet(0)},"invalidPackets":$invalid,""" +
+            """"receivedPackets":${receivedPackets.getAndSet(0)},"assembledFrames":${assembledFrames.getAndSet(0)},"nacksSent":${nacksSent.getAndSet(0)},"invalidPackets":$invalid,""" +
             """"maxReceiveBlockMs":$receiveBlockMs,"maxNextLoopGapMs":$loopGapMs,""" +
             """"lastPacketAgeMs":$packetAgeMs,"lastFrameAgeMs":$frameAgeMs,""" +
             """"recoveryAgeMs":$recoveryAgeMs,"reassemblerSynced":${snapshot?.synced},""" +

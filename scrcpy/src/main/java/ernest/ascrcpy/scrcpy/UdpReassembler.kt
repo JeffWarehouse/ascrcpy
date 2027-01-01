@@ -12,15 +12,19 @@ private const val MAX_RESET_COOLDOWN_MS = 3600L
 
 internal data class AccessUnit(val number: Int, val size: VideoSize, val pts: Long, val config: ByteArray?, val data: ByteArray)
 
+internal data class NackRequest(val number: Int, val base: Int, val indices: List<Int>)
+
 private data class Meta(val size: VideoSize, val pts: Long, val total: Int, val config: Int) {
     val count = (total + SHARD - 1) / SHARD
     val parity = if (config == 0) 3 else 5
 }
 
-private class Block(val k: Int, val r: Int, val bytes: Int) {
+private class Block(val k: Int, val r: Int, val bytes: Int, val firstSeenAt: Long) {
     val shards = Array(k + r) { ByteArray(bytes) }
     val present = BooleanArray(k + r)
     var received = 0
+    var nackCount = 0
+    var lastNackAt = 0L
 }
 
 private class Frame(val meta: Meta, val since: Long) {
@@ -93,7 +97,7 @@ internal class UdpReassembler(private val token: ByteArray, start: Long, private
         }
         val frame = frames.getOrPut(number) { Frame(meta, now) }
         if (frame.meta != meta || frame.done[base / 10]) return seq
-        val block = frame.blocks.getOrPut(base) { Block(k, meta.parity, b.remaining()) }
+        val block = frame.blocks.getOrPut(base) { Block(k, meta.parity, b.remaining(), now) }
         if (block.present[index]) return seq
         b.get(block.shards[index])
         block.present[index] = true
@@ -147,6 +151,40 @@ internal class UdpReassembler(private val token: ByteArray, start: Long, private
         if (pendingSize == m.size) pendingSize = null
         val cfg = if (m.config > 0) frame.bytes.copyOf(m.config) else null
         return AccessUnit(id, m.size, m.pts, cfg, if (cfg == null) frame.bytes else frame.bytes.copyOfRange(m.config, m.total))
+    }
+
+    fun pollNacks(now: Long): List<NackRequest> {
+        val requests = mutableListOf<NackRequest>()
+        for ((number, frame) in frames) {
+            if (frame.meta.config <= 0 || frame.expires - now < 60) continue
+            val hasHigherFrame = frames.keys.any { it - number > 0 }
+            for ((base, block) in frame.blocks) {
+                if (frame.done[base / 10]) continue
+                if (block.received !in 1 until block.k) continue
+                val missing = block.k - block.received
+                if (missing > 6 || block.nackCount >= 2) continue
+                val hasHigherBase = frame.blocks.keys.any { it > base } ||
+                    ((base / 10 + 1) until frame.done.size).any { frame.done[it] }
+                val due = when (block.nackCount) {
+                    0 -> now - block.firstSeenAt >= 45 || hasHigherBase || hasHigherFrame
+                    1 -> now - block.lastNackAt >= 75
+                    else -> false
+                }
+                if (!due) continue
+                val indices = mutableListOf<Int>()
+                for (i in 0 until block.k + block.r) {
+                    if (!block.present[i]) {
+                        indices.add(i)
+                        if (indices.size == missing) break
+                    }
+                }
+                if (indices.isEmpty()) continue
+                block.nackCount++
+                block.lastNackAt = now
+                requests.add(NackRequest(number, base, indices))
+            }
+        }
+        return requests
     }
 
     fun loseSync(now: Long) {

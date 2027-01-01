@@ -293,4 +293,59 @@ class UdpReassemblerTest {
         assertNull(receiver.accept(p.copyOf().apply { this[36] = 127 }, p.size, 1900))
         assertNull(receiver.poll(1900))
     }
+
+    @Test fun nackTriggersForIdrMissingSixShardsRecoversAndRespectsLimits() {
+        val idr = packets(10, key = true)
+        // Drop first 6 shards of block base=0 (exceeds RS parity=5, so 9 shards remain, missing=1 for k=10).
+        val firstBlock = idr.subList(0, 15)
+        val tailBlock = idr.subList(15, idr.size)
+        feed(firstBlock.drop(6), 100)
+        // Too early and no higher base yet.
+        assertTrue(receiver.pollNacks(144).isEmpty())
+        // At +45ms, first NACK fires requesting 1 missing shard.
+        val first = receiver.pollNacks(145)
+        assertEquals(1, first.size)
+        assertEquals(NackRequest(10, 0, listOf(0)), first[0])
+        // Too soon for second NACK (< 75ms).
+        assertTrue(receiver.pollNacks(219).isEmpty())
+        // Second NACK fires at +75ms.
+        val second = receiver.pollNacks(220)
+        assertEquals(1, second.size)
+        assertEquals(NackRequest(10, 0, listOf(0)), second[0])
+        // Max 2 NACKs per block.
+        assertTrue(receiver.pollNacks(300).isEmpty())
+
+        // Supply the missing shard (index 0) and tail block -> full IDR assembles!
+        receiver.accept(firstBlock[0], firstBlock[0].size, 230)
+        feed(tailBlock, 230)
+        val frame = receiver.poll(230)!!
+        assertEquals(10, frame.number)
+        assertArrayEquals(data, frame.data)
+    }
+
+    @Test fun nackSkipsNearExpiryAndPFrames() {
+        val idr = packets(0, key = true)
+        // Drop 6 shards of block 0 (expires = 10 + 250 + total/1500 = 268ms).
+        feed(idr.subList(6, 15), 10)
+        // When expires - now < 60 (now = 210 -> 58ms remaining), no NACK should be emitted.
+        assertTrue(receiver.pollNacks(210).isEmpty())
+        // Complete IDR to sync.
+        feed(idr.subList(0, 6) + idr.subList(15, idr.size), 215)
+        assertEquals(0, receiver.poll(215)!!.number)
+
+        // P-frame missing 4 shards (> RS parity=3): must NEVER emit NACK.
+        val pFrame = packets(1, key = false)
+        feed(pFrame.subList(4, 13), 220)
+        assertTrue(receiver.pollNacks(270).isEmpty())
+        assertTrue(receiver.pollNacks(350).isEmpty())
+    }
+
+    @Test fun nackTriggersImmediatelyWhenHigherBaseArrives() {
+        val idr = packets(5, key = true)
+        feed(idr.subList(6, 15), 100)
+        // Higher base block (base=10) arrives immediately at t=105 (< 45ms).
+        feed(idr.subList(15, 16), 105)
+        val reqs = receiver.pollNacks(105)
+        assertTrue(reqs.any { it.number == 5 && it.base == 0 && it.indices == listOf(0) })
+    }
 }

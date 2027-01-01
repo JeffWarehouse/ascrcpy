@@ -273,4 +273,67 @@ class UdpVideoSourceTest {
             assertEquals("UDP video timeout", failure?.message)
         }
     }
+
+    @Test fun sendsNackForIdrMissingSixShardsFormatsUnsignedAndCountsTelemetry(): Unit = runBlocking {
+        // Build an IDR with 12121 bytes (>10 shards so block 0 has k=10, parity=5).
+        val largeData = ByteArray(12121) { (it * it + 3 * it + 17).toByte() }.apply {
+            byteArrayOf(0, 0, 1, 101).copyInto(this)
+        }
+        val payload = cfg + largeData
+        val count = (payload.size + 1099) / 1100
+        val parity = 5
+        val number = -2 // unsigned 4294967294
+        val shards = mutableListOf<ByteArray>()
+        for (base in 0 until count step 10) {
+            val k = minOf(10, count - base)
+            val block = Array(k + parity) { ByteArray(1100) }
+            for (i in 0 until k) {
+                val offset = (base + i) * 1100
+                payload.copyInto(block[i], 0, offset, minOf(payload.size, offset + 1100))
+            }
+            ReedSolomon.create(k, parity).encodeParity(block, 0, 1100)
+            block.forEachIndexed { i, bytes ->
+                shards += ByteBuffer.allocate(1152).putInt(0x41535631).put(token).putInt(i)
+                    .putInt(number).putLong(123456).putInt(payload.size)
+                    .putShort(2048.toShort()).putShort(930.toShort())
+                    .putInt(cfg.size).putShort(base.toShort()).put(i.toByte()).put(1.toByte()).put(bytes).array()
+            }
+        }
+        val sent = mutableListOf<String>()
+        var now = 100L
+        val incoming = ArrayDeque<Pair<Long, ByteArray>>()
+        // Drop first 6 shards of block 0 (exceeds parity=5), keep tail intact.
+        shards.subList(6, shards.size).forEach { incoming.add(100L to it) }
+        var step = 0
+        val socket = object : DatagramSocket() {
+            override fun send(p: DatagramPacket) {
+                val msg = String(p.data, 0, p.length, Charsets.US_ASCII)
+                sent += msg
+                if (msg.startsWith("NACK ")) {
+                    incoming.add(160L to shards[0])
+                }
+            }
+            override fun receive(p: DatagramPacket) {
+                val next = incoming.removeFirstOrNull()
+                if (next != null) {
+                    now = next.first
+                    next.second.copyInto(p.data, 0, 0, next.second.size)
+                    p.length = next.second.size
+                } else {
+                    if (step++ == 0) now = 150L
+                    throw java.net.SocketTimeoutException()
+                }
+            }
+        }
+        socket.use {
+            val meter = VideoMeter(true, now)
+            val source = UdpVideoSource(UdpSession(it, token, key), meter, { now }) {}
+            val event = source.next() as VideoEvent.Frame
+            assertEquals(number, event.unit.number)
+            val nacks = sent.filter { m -> m.startsWith("NACK ") }
+            assertEquals(1, nacks.size)
+            assertEquals("NACK $key 4294967294 0 0", nacks[0])
+            assertTrue(meter.sample(1100L)!!.contains(""""nacksSent":1"""))
+        }
+    }
 }

@@ -136,17 +136,18 @@ function testSessionReset(badChunk) {
   const first = records[2]
   assert.equal(first.kind, 'second')
   assert.equal(first.lossBps, 950)
-  assert.equal(first.limit, 3000)
-  assert.equal(first.queuePackets, 472)
+  assert.equal(first.limit, 3200)
+  // 119 P-frames * 4 shards = 476 packets; 476 * 1152 = 548352 <= 3200 * 180 (576000), so none dropped.
+  assert.equal(first.queuePackets, 476)
   assert.equal(first.oldestMs, 999)
-  assert.equal(first.droppedFrames, 1)
-  assert.equal(first.rsMs, 29.5)
+  assert.equal(first.droppedFrames, 0)
+  assert.equal(first.rsMs, 29.75)
   assert.equal(sent.filter(Buffer.isBuffer).length, 285)
   sendCallbacks.pop()(Object.assign(new Error('send failed'), {code: 'EIO'}))
   sockets[1].emit('data', idr)
   now = 2000
   tick()
-  assert.equal(records[3].idrDiscardPackets, 187)
+  assert.equal(records[3].idrDiscardPackets, 191)
   assert.equal(records[3].sentBytes, 285 * 56)
   assert.equal(records[3].lossBps, null)
   assert.equal(records[3].droppedFrames, 0)
@@ -168,23 +169,59 @@ function testSessionReset(badChunk) {
   assert.equal(records[4].kind, 'second')
   assert.equal(records[4].datagrams, 6)
   assert.equal(records[4].sentBytes, 6 * 60)
+  assert.equal(records[4].nackRetransmits, 0)
+  // Valid NACK for current IDR (frameNumber=119, base=0, totalPackets=6): max 2 per shard.
+  const wrongKey = 'b'.repeat(32)
+  udp.emit('message', Buffer.from('NACK ' + wrongKey + ' 119 0 0'), peer)
+  udp.emit('message', Buffer.from('NACK ' + 'a'.repeat(32) + ' 118 0 0'), peer)
+  udp.emit('message', Buffer.from('NACK ' + 'a'.repeat(32) + ' 119 0 0,0,0,1'), peer)
+  now = 4000
+  tick()
+  // logStats runs before the pacer loop sends the 3 newly queued NACK packets.
+  assert.equal(records[5].nackRetransmits, 3)
+  assert.equal(records[5].queuePackets, 3)
+  assert.equal(records[5].datagrams, 0)
+  // AIMD: >15% cuts by 0.6x down to floor 500, >3% cuts by 0.8x, 0% recovers by +250 up to 4000.
+  for (let i = 0; i < 6; i++) udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 2000'), peer)
+  now = 5000
+  tick()
+  assert.equal(records[6].limit, 500)
+  assert.equal(records[6].datagrams, 3)
+  // Drop threshold floor protects normal P-frames even when limit=500 (max(500*180, 2000*180)=360000 bytes).
+  sockets[1].emit('data', Buffer.concat(Array(80).fill(frame))) // 320 * 1152 = 368640 > 360000 -> last frame dropped
+  assert.equal(records[6].limit, 500)
+  now = 6000
+  tick()
+  assert.equal(records[7].droppedFrames, 1)
+  udp.emit('message', Buffer.from('REPORT ' + 'a'.repeat(32) + ' 0'), peer)
+  now = 7000
+  tick()
+  assert.equal(records[8].limit, 750)
+  // Test NACK cap per IDR frame: min(32, totalPackets). Current IDR has 6 packets, 3 already retransmitted.
+  udp.emit('message', Buffer.from('NACK ' + 'a'.repeat(32) + ' 119 0 1,2,2,3,3,4,4,5,5'), peer)
+  now = 8000
+  tick()
+  assert.equal(records[9].nackRetransmits, 3)
   stop()
-  const summary = records[5]
+  const summary = records[10]
   assert.equal(summary.kind, 'summary')
   assert.equal(summary.sessionNo, 3)
-  assert.equal(summary.datagrams, 291)
-  assert.equal(summary.sentBytes, 285 * 56 + 6 * 60)
-  assert.equal(summary.lossBps, 950)
-  assert.equal(summary.idrDiscardPackets, 187)
+  assert.equal(summary.lossBps, 0)
+  assert.equal(summary.idrDiscardPackets, 191)
   assert.equal(summary.droppedFrames, 1)
+  assert.equal(summary.nackRetransmits, 6)
   assert.equal(summary.sendErrors, 1)
   assert.equal(summary.lastSendErrorCode, 'EIO')
+  // Session reset restores limit back to 4000.
   hello()
+  now = 9000
+  tick()
+  assert.equal(records[11].limit, 4000)
   closing = true
   finish('test')
-  assert.equal(records[6].kind, 'summary')
-  assert.equal(records[6].sessionNo, 4)
-  assert.equal(records[6].datagrams, 0)
+  assert.equal(records[12].kind, 'summary')
+  assert.equal(records[12].sessionNo, 4)
+  assert.equal(records[12].datagrams, 0)
 }
 testSessionReset()
 testSessionReset(Buffer.from([1]))

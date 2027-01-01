@@ -4,6 +4,7 @@ import java.io.Closeable
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.SocketTimeoutException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -165,6 +166,18 @@ internal class UdpVideoSource(
                 lastFrame = now
                 unsyncedSince = null
                 return VideoEvent.Frame(it)
+            }
+            if (live) {
+                for (req in buffer.pollNacks(now)) {
+                    try {
+                        session.send("NACK ${session.key} ${req.number.toUInt()} ${req.base} ${req.indices.joinToString(",")}")
+                        meter.nacksSent.incrementAndGet()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Best-effort NACK; do not tear down the video loop on transient send failures.
+                    }
+                }
             }
             if (live && buffer.requestReset(now)) {
                 reset()

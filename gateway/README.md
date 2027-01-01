@@ -51,7 +51,9 @@ powershell.exe -NoProfile -File "C:\Users\jeff\ascrcpy-p1-1216\gwloop.ps1"
 
 ## ASV1 线格式
 
-控制数据报用 ASCII。PROBE 携带八位十六进制 scid 和序号，空格填至 1168 B，绑定会话前原样回显。HELLO 携带 scid 和 32 位十六进制会话标识，READY 回同一标识。会话就绪且发送队列为空超过 500 ms 时，网关向对端发送 `ALIVE <key>` 保活数据报；保活包不计入 `sentBytes`、`datagrams`、`seq`，客户端核对 key 一致后仅刷新收包活性（不进入重组器，不计入 `receivedPackets` 或 `invalidPackets`），错误 key 按非法包拒绝。REPORT 每秒携带会话标识和 0–10000 的丢包估算值（万分比）。网关按字节预算节流，默认 32 Mbps，报告超过 8% 时 24 Mbps。等待队列超过约 180 ms 的预算时丢弃新普通帧，新 IDR 清空旧队列。未调整编码器码率。
+控制数据报用 ASCII。PROBE 携带八位十六进制 scid 和序号，空格填至 1168 B，绑定会话前原样回显。HELLO 携带 scid 和 32 位十六进制会话标识，READY 回同一标识。会话就绪且发送队列为空超过 500 ms 时，网关向对端发送 `ALIVE <key>` 保活数据报；保活包不计入 `sentBytes`、`datagrams`、`seq`，客户端核对 key 一致后仅刷新收包活性（不进入重组器，不计入 `receivedPackets` 或 `invalidPackets`），错误 key 按非法包拒绝。REPORT 每秒携带会话标识和 0–10000 的丢包估算值（万分比）。网关采用 AIMD 自适应字节预算节流：初始与会话重置为 `limit = 4000` bytes/ms（32 Mbps）；收到合法 REPORT 后，`loss > 15%` 时按 `0.6x` 降速，`loss > 3%` 时按 `0.8x` 降速（最低 `500` bytes/ms），`loss === 0` 且低于 `4000` 时每次 `+250` bytes/ms 回升；非关键帧丢弃阈值使用 `max(limit * 180, 2000 * 180)`，避免低速时误杀大 IDR 后的正常 P 帧。未调整编码器码率。
+
+网关仅缓存最近 1 个 IDR 帧的分片用于轻量重传（新 IDR 到达或会话重置时清空）。客户端可发送 ASCII `NACK <key> <frameNumber> <base> <idx1,idx2,...>`（仅针对未完成 IDR 块且缺片 ≤ 6，每块最多 2 次、距过期 ≥ 60 ms）；网关校验 `key` 与当前 IDR 帧号后，单片最多重传 2 次、单帧累计重传上限 `min(32, totalPackets)`，拷贝分片并刷新 `queuedAt` 插队到发送队列头部（由 pacer 重新分配 `seq` 计数），在 `videoStats` 中新增 `nackRetransmits`。老网关忽略 `NACK`、老客户端不发 `NACK`，保持向后兼容。
 
 `videoStats` 中的 `datagrams`、`sentBytes` 是调用 `udp.send()` 的次数和字节数；`sendErrors` 是同步抛出或发送回调返回错误的次数，`lastSendErrorCode` 保留最近错误码。发送回调成功只表示本机协议栈接受发送，不代表手机已收到。
 
